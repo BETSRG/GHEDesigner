@@ -993,6 +993,28 @@ class GHX(BaseSimComp):
         self.dq = np.zeros(self.num_timesteps, dtype=float)
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
         self.gfunction_evals = self.g(self.dim_less_time)
+
+        # Debugging: save the g-function evaluated at simulation time points
+        gfunction_time_hr = (
+                np.exp(self.dim_less_time)
+                * self.ts
+                / SEC_IN_HR
+        )
+
+        gfunction_debug_data = pd.DataFrame(
+            {
+                "Time [hr]": gfunction_time_hr,
+                "ln(t/ts)": self.dim_less_time,
+                "g-function": self.gfunction_evals,
+            }
+        )
+
+        gfunction_debug_data.to_csv(
+            f"gfunction_{self.name}.csv",
+            index=False,
+            float_format="%0.8f",
+        )
+
         step_dim_less_time = np.log(self.time_differences / (self.ts / SEC_IN_HR))
         self.step_gfunction_evals = self.g(step_dim_less_time)
         self.c_n = self.calc_cn_constant()

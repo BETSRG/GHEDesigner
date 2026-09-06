@@ -298,7 +298,7 @@
     }
   },
   "simulation_control": {
-    "simulation_years": 1,
+    "simulation_years": 20,
     "load_method": "HOURLY"
   }
 }
