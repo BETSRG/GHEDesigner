@@ -40,7 +40,7 @@
   ],
   "central_loop": {
     "pipe_configuration": "ONEPIPE",
-    "flow_factor": 1.5,
+    "flow_factor": 1.0,
     "pump_efficiency": 0.2,
     "loop_length": 600,
     "design_pressure_loss_per_meter": 100
@@ -168,14 +168,14 @@
   },
   "ground_heat_exchanger": {
     "ghe1": {
-      "flow_rate": 0.2261,
+      "flow_rate": 0.2250,
       "flow_type": "BOREHOLE",
       "grout": {
         "conductivity": 1,
         "rho_cp": 3901000
       },
       "pipe": {
-        "inner_diameter": 0.03404,
+        "inner_diameter": 0.03404, 
         "outer_diameter": 0.04216,
         "shank_spacing": 0.01856,
         "roughness": 0.000001,
@@ -197,7 +197,7 @@
       }
     },
     "ghe2": {
-      "flow_rate": 0.2261,
+      "flow_rate": 0.2250,
       "flow_type": "BOREHOLE",
       "grout": {
         "conductivity": 1,
@@ -226,7 +226,7 @@
       }
     },
     "ghe3": {
-      "flow_rate": 0.2261,
+      "flow_rate": 0.2250,
       "flow_type": "BOREHOLE",
       "grout": {
         "conductivity": 1,

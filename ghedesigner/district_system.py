@@ -985,11 +985,38 @@ class GHX(BaseSimComp):
         self.height = ghe_object.bhe.borehole.H
         self.nbh = ghe_object.nbh
 
+        # # Characteristic time
+        # self.ts = ghe_object.bhe_eq.t_s
+        #
+        # # Read the same external g-function for every GHE
+        # g_function_csv_path = (Path(__file__).resolve().parent / "gfunction_GLHEPro.csv")
+        #
+        # g_function_data = pd.read_csv(g_function_csv_path)
+        #
+        # ln_t_ts_external = g_function_data["ln(t/ts)"].to_numpy(dtype=float)
+        # g_external = g_function_data["g-function"].to_numpy(dtype=float)
+        #
+        # # Sort the data by ln(t/ts)
+        # sort_indices = np.argsort(ln_t_ts_external)
+        # ln_t_ts_external = ln_t_ts_external[sort_indices]
+        # g_external = g_external[sort_indices]
+        #
+        # # This replaces the GHEDesigner-generated g-function
+        # self.g = interpolate.interp1d(
+        #     ln_t_ts_external,
+        #     g_external,
+        #     kind="linear",
+        #     bounds_error=True,
+        # )
+        #
+        # print(f"{self.name}: external g-function is being used.")
+
         b_over_h = self.b / self.height
         ghe_object.bhe_eq.calc_sts_g_functions()
         self.g, _ = ghe_object.grab_g_function(b_over_h)
         self.ts = ghe_object.bhe_eq.t_s
         self.bh_effective_resist = ghe_object.bhe.calc_effective_borehole_resistance()
+        print(self.bh_effective_resist)
         self.dq = np.zeros(self.num_timesteps, dtype=float)
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
         self.gfunction_evals = self.g(self.dim_less_time)
@@ -1417,6 +1444,16 @@ class Building(BaseSimComp):
         # Final arrays
         r1 = cooling_slope * cooling_load - heating_slope * heating_load
         r2 = cooling_intercept * cooling_load - heating_intercept * heating_load
+
+        # if not hasattr(self, "external_r2_values"):
+        #     r2_csv_path = Path("r2_values.csv")
+        #     r2_data = pd.read_csv(r2_csv_path)
+        #     self.external_r2_values = r2_data["r2"].to_numpy(dtype=float)
+        #
+        # r1 = 0
+        # # Repeat the same 8760-hour profile every simulation year
+        # annual_index = idx_timestep % 8760
+        # r2 = float(self.external_r2_values[annual_index])
 
         return r1, r2
 
