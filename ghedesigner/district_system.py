@@ -879,6 +879,8 @@ class GHX(BaseSimComp):
         self.cp = self.ghe_manager.fluid.cp
         self.tg = self.ghe_manager.soil.ugt
 
+        self.mass_flow_ghe_array = np.zeros(self.num_timesteps, dtype=float)
+
         self.b = None
         self.g = None
         self.ts = None
@@ -1535,7 +1537,7 @@ class Building(BaseSimComp):
                 self.power_circ_pump = 0.0
             else:
                 self.power_circ_pump = (
-                    self.m_flow / (self.fluid.rho * self.hp_clg.pump_efficiency) * self.hp_clg.design_pressure_loss * 1.2
+                    self.m_flow / (self.fluid.rho * self.hp_clg.pump_efficiency) * self.hp_clg.design_pressure_loss
                 )
 
 
@@ -1988,6 +1990,10 @@ class GHEHPSystem:
         self.loop_pump_efficiency = json_data["central_loop"]["pump_efficiency"]
         self.loop_length = json_data["central_loop"]["loop_length"]
         self.loop_design_pressure_loss_per_meter = json_data["central_loop"]["design_pressure_loss_per_meter"]
+
+        self.delta_P_ref_ghe = json_data["pressure_drop"]["delta_P_ref_ghe"]
+        self.ghe_cp_efficiency = json_data["efficiency"]["ghe_cp_efficiency"]
+
         sim_controls = json_data["simulation_control"]
         self.sim_years = sim_controls["simulation_years"]
         if "search_method" in sim_controls:
@@ -3068,6 +3074,7 @@ class GHEHPSystem:
             for this_comp in self.components:
                 if this_comp.comp_type == SimCompType.GROUND_HEAT_EXCHANGER:
                     this_comp.mass_flow_ghe = mass_loop * this_comp.split_ratio
+                    this_comp.mass_flow_ghe_array[idx_timestep - 1] = this_comp.mass_flow_ghe
                     m_ghe_cum += this_comp.mass_flow_ghe
                 elif this_comp.comp_type in (SimCompType.ISOLATED_HORIZONTAL_PIPE, SimCompType.COUPLED_HORIZONTAL_PIPE):
                     # For a series pipe, the mass flow is the total loop mass flow
@@ -3144,6 +3151,14 @@ class GHEHPSystem:
             * self.loop_length
         )
 
+    def calc_ghe_energy(self):
+        for this_comp in self.components:
+            if this_comp.comp_type == SimCompType.GROUND_HEAT_EXCHANGER:
+                this_comp.mass_flow_ref = np.max(this_comp.mass_flow_ghe_array)
+                delta_P_ghe = (this_comp.mass_flow_ghe_array / this_comp.mass_flow_ref) ** 2 * self.delta_P_ref_ghe
+                this_comp.pump_power_ghe = delta_P_ghe * (
+                            this_comp.mass_flow_ghe_array / self.fluid.rho) / self.ghe_cp_efficiency
+
     def create_output(
         self,
         output_path: Path,
@@ -3156,6 +3171,7 @@ class GHEHPSystem:
         network_q_net_ghe_tot = np.zeros(self.num_timesteps, dtype=float)
 
         self.calc_energy()
+        self.calc_ghe_energy()
 
         for this_comp in self.components:
             this_comp.calc_energy()
@@ -3189,6 +3205,8 @@ class GHEHPSystem:
                 output_columns[f"{this_comp.name}:MFT [C]"] = this_comp.t_mean
                 output_columns[f"{this_comp.name}:Q [W/m]"] = this_comp.q_ghe
                 output_columns[f"{this_comp.name}:Q_tot [W]"] = this_comp.q_ghe * this_comp.nbh * this_comp.height
+                output_columns[f"{this_comp.name}:M_flow [kg/s]"] = this_comp.mass_flow_ghe_array
+                output_columns[f"{this_comp.name}:P_pump [W]"] = this_comp.pump_power_ghe
                 network_q_net_ghe_tot += this_comp.q_ghe * this_comp.nbh * this_comp.height
 
         for this_comp in self.components:
