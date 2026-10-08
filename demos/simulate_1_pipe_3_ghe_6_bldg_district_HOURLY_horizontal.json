@@ -407,6 +407,26 @@
       }
     }
   },
+  "pressure_drop": {
+    "CL_P_per_m": 100,
+    "delta_P_ref_ISHX": 25000,
+    "delta_P_ref_ghe": 76529
+  },
+  "beta": {
+    "CL_flow": 1.5,
+    "ISHX_HP_flow": 1.5,
+    "ISHX_N_flow": 1.0,
+    "HP_delta_P": 1.0,
+    "beta_GHX_delta_P": 1.0,
+    "ISHX_delta_P": 1.0
+  },
+  "efficiency": {
+    "HP_cp_efficiency": 0.2,
+    "ISHX_cp_efficiency": 0.2,
+    "ghe_cp_efficiency": 0.2,
+    "CL_efficiency": 0.2
+  },
+
   "simulation_control": {
     "simulation_years": 1,
     "load_method": "HOURLY",
