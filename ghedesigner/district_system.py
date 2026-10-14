@@ -1018,30 +1018,31 @@ class GHX(BaseSimComp):
         self.g, _ = ghe_object.grab_g_function(b_over_h)
         self.ts = ghe_object.bhe_eq.t_s
         self.bh_effective_resist = ghe_object.bhe.calc_effective_borehole_resistance()
+        print(self.bh_effective_resist)
         self.dq = np.zeros(self.num_timesteps, dtype=float)
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
         self.gfunction_evals = self.g(self.dim_less_time)
 
-        # # Debugging: save the g-function evaluated at simulation time points
-        # gfunction_time_hr = (
-        #         np.exp(self.dim_less_time)
-        #         * self.ts
-        #         / SEC_IN_HR
-        # )
-        #
-        # gfunction_debug_data = pd.DataFrame(
-        #     {
-        #         "Time [hr]": gfunction_time_hr,
-        #         "ln(t/ts)": self.dim_less_time,
-        #         "g-function": self.gfunction_evals,
-        #     }
-        # )
-        #
-        # gfunction_debug_data.to_csv(
-        #     f"gfunction_{self.name}.csv",
-        #     index=False,
-        #     float_format="%0.8f",
-        # )
+        # Debugging: save the g-function evaluated at simulation time points
+        gfunction_time_hr = (
+                np.exp(self.dim_less_time)
+                * self.ts
+                / SEC_IN_HR
+        )
+
+        gfunction_debug_data = pd.DataFrame(
+            {
+                "Time [hr]": gfunction_time_hr,
+                "ln(t/ts)": self.dim_less_time,
+                "g-function": self.gfunction_evals,
+            }
+        )
+
+        gfunction_debug_data.to_csv(
+            f"gfunction_{self.name}.csv",
+            index=False,
+            float_format="%0.8f",
+        )
 
         step_dim_less_time = np.log(self.time_differences / (self.ts / SEC_IN_HR))
         self.step_gfunction_evals = self.g(step_dim_less_time)
