@@ -91,7 +91,7 @@
       },
       "design_flow_rate": 0.495,
       "design_pressure_loss": 25000,
-      "pump_efficiency": 0.5,
+      "pump_efficiency": 0.2,
       "heating_performance": {
         "a": -7.86e-5,
         "b": 0.00539,
@@ -114,7 +114,7 @@
       },
       "design_flow_rate": 0.693,
       "design_pressure_loss": 25000,
-      "pump_efficiency": 0.5,
+      "pump_efficiency": 0.2,
       "heating_performance": {
         "a": -6.8e-5,
         "b": 0.00497,
@@ -137,7 +137,7 @@
       },
       "design_flow_rate": 0.425,
       "design_pressure_loss": 25000,
-      "pump_efficiency": 0.5,
+      "pump_efficiency": 0.2,
       "heating_performance": {
         "a": -6.06e-5,
         "b": 0.0051,
