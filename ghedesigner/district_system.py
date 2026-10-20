@@ -860,7 +860,6 @@ class GHX(BaseSimComp):
         self.fluid = self.ghe_manager.fluid
         self.bh_type = self.ghe_manager.pipe.type
         self.split_ratio: float = 0.1
-
         self.two_pi_k_recip = 1.0 / (TWO_PI * self.ghe_manager.soil.k)
         self.time_array = time_array
 
@@ -1023,26 +1022,26 @@ class GHX(BaseSimComp):
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
         self.gfunction_evals = self.g(self.dim_less_time)
 
-        # Debugging: save the g-function evaluated at simulation time points
-        gfunction_time_hr = (
-                np.exp(self.dim_less_time)
-                * self.ts
-                / SEC_IN_HR
-        )
-
-        gfunction_debug_data = pd.DataFrame(
-            {
-                "Time [hr]": gfunction_time_hr,
-                "ln(t/ts)": self.dim_less_time,
-                "g-function": self.gfunction_evals,
-            }
-        )
-
-        gfunction_debug_data.to_csv(
-            f"gfunction_{self.name}.csv",
-            index=False,
-            float_format="%0.8f",
-        )
+        # # Debugging: save the g-function evaluated at simulation time points
+        # gfunction_time_hr = (
+        #         np.exp(self.dim_less_time)
+        #         * self.ts
+        #         / SEC_IN_HR
+        # )
+        #
+        # gfunction_debug_data = pd.DataFrame(
+        #     {
+        #         "Time [hr]": gfunction_time_hr,
+        #         "ln(t/ts)": self.dim_less_time,
+        #         "g-function": self.gfunction_evals,
+        #     }
+        # )
+        #
+        # gfunction_debug_data.to_csv(
+        #     f"gfunction_{self.name}.csv",
+        #     index=False,
+        #     float_format="%0.8f",
+        # )
 
         step_dim_less_time = np.log(self.time_differences / (self.ts / SEC_IN_HR))
         self.step_gfunction_evals = self.g(step_dim_less_time)
@@ -1563,6 +1562,29 @@ class Building(BaseSimComp):
             self.t_in[idx_timestep - 1] = x_vector[self.row_index]
             if detailed:
                 self.t_out[idx_timestep - 1] = x_vector[self.downstream_index]
+
+        # # Print HP2 ratios after the current EFT has been solved
+        # if self.name == "building1_htg_clg":
+        #     current_eft = self.t_in[idx_timestep - 1]
+        #
+        #     ratio_htg_exact = (
+        #         self.hp_htg.heating_ratio(current_eft)
+        #         if self.heating_exists
+        #         else 0.0
+        #     )
+        #
+        #     ratio_clg_exact = (
+        #         self.hp_clg.cooling_ratio(current_eft)
+        #         if self.cooling_exists
+        #         else 0.0
+        #     )
+        #
+        #     print(
+        #         f"Hour={idx_timestep}, "
+        #         f"HP2_EFT={current_eft:.6f} C, "
+        #         f"ratioHtg={ratio_htg_exact:.9f}, "
+        #         f"ratioClg={ratio_clg_exact:.9f}"
+        #     )
 
     def calc_energy(self):
         """Calculate energy consumption of the heat pump system."""
