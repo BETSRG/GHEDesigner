@@ -1590,6 +1590,7 @@ class CoolingTower:
         self.delta_P_CT_ref = ct_data["delta_P_CT_ref"]
         self.density_air = ct_data["air_density"]
         self.CT_cp_efficiency = ct_data["CT_cp_efficiency"]
+        self.CT_fan_efficiency = ct_data["CT_fan_efficiency"]
         self.fluid = fluid
 
         # Current-timestep scalar mass flows
@@ -1932,12 +1933,10 @@ class CoolingTower:
         if self.mass_flow_CT_air_side_ref > 0.0:
             # Temporary pressure-drop array
             delta_P_CT_air_side = (self.delta_P_CT_ref * (air_flow / self.mass_flow_CT_air_side_ref) ** 2)
-            self.power_CT_air_side = (delta_P_CT_air_side * air_flow / (self.density_air * self.CT_cp_efficiency))
+            self.power_CT_air_side = (delta_P_CT_air_side * air_flow / (self.density_air * self.CT_fan_efficiency))
         else:
             self.power_CT_air_side[:] = 0.0
-
         self.total_power = self.power_HX_loop_side + self.power_HX_CT_side + self.power_CT_air_side
-
         return self.total_power
 
     def update_post_solve(self, x_vector, idx_timestep, detailed=True):
