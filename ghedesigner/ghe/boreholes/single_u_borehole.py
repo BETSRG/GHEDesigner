@@ -129,8 +129,7 @@ class SingleUTube(GHEDesignerBoreholeBase):
         return self.R_fp
 
     def calc_effective_borehole_resistance(self) -> float:
-        # resist_bh_effective = self.bhr_borehole.calc_bh_resist(self.m_flow_borehole, self.soil.ugt)
-        resist_bh_effective = self.bhr_borehole.calc_bh_resist(self.m_flow_borehole, self.init_temp)  # change by NB
+        resist_bh_effective = self.bhr_borehole.calc_bh_resist(self.m_flow_borehole, self.soil.ugt)
         return resist_bh_effective
 
     def to_single(self):

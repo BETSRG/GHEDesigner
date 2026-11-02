@@ -275,7 +275,7 @@ def combine_sts_lts(log_time_lts: list, g_lts: list, log_time_sts: list, g_sts: 
             value = log_time_sts[i]
         log_time = log_time_sts[0:i] + log_time_lts
         g = g_sts[0:i] + g_lts
-    g = interp1d(log_time, g)
+    g = interp1d(log_time, g, kind="linear")
 
     return g
 

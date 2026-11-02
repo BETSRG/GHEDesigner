@@ -1018,6 +1018,14 @@ class GHX(BaseSimComp):
         self.ts = ghe_object.bhe_eq.t_s
         self.bh_effective_resist = ghe_object.bhe.calc_effective_borehole_resistance()
         print(self.bh_effective_resist)
+
+       # Printing borehole thermal resistance
+        rb_local = ghe_object.bhe.bhr_borehole._bh.calc_local_bh_resistance(
+            ghe_object.bhe.m_flow_borehole,
+            ghe_object.bhe.init_temp,
+        )
+        print(f"Local borehole thermal resistance R_b = {rb_local:.6f} m·K/W")
+
         self.dq = np.zeros(self.num_timesteps, dtype=float)
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
         self.gfunction_evals = self.g(self.dim_less_time)
@@ -1411,6 +1419,10 @@ class Building(BaseSimComp):
         m_single_hp = m_single_hp_htg if m_single_hp_htg > m_single_hp_clg else m_single_hp_clg
         rtf_htg = htg_val / cap_htg if cap_htg != 0 else 0.0
         rtf_clg = clg_val / cap_clg if cap_clg != 0 else 0.0
+
+        # overwrite with constant mass flow rate
+        # mass_flow_bldg = 34.72
+        # self.m_flow[idx_timestep] = mass_flow_bldg
 
         mass_flow_bldg = (rtf_htg + rtf_clg) * m_single_hp
         self.m_flow[idx_timestep] = mass_flow_bldg
