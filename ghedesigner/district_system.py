@@ -1421,11 +1421,11 @@ class Building(BaseSimComp):
         rtf_clg = clg_val / cap_clg if cap_clg != 0 else 0.0
 
         # overwrite with constant mass flow rate
-        # mass_flow_bldg = 34.72
-        # self.m_flow[idx_timestep] = mass_flow_bldg
-
-        mass_flow_bldg = (rtf_htg + rtf_clg) * m_single_hp
+        mass_flow_bldg = 23.03
         self.m_flow[idx_timestep] = mass_flow_bldg
+
+        # mass_flow_bldg = (rtf_htg + rtf_clg) * m_single_hp
+        # self.m_flow[idx_timestep] = mass_flow_bldg
         return mass_flow_bldg
 
     def calc_r1_r2(self, t_in, idx_timestep):
