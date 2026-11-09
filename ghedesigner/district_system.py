@@ -1544,7 +1544,7 @@ class Building(BaseSimComp):
 class CoolingTower:
     MATRIX_ROWS = 4
 
-    def __init__(self, ct_id, ct_data, fluid: Fluid, num_timesteps):
+    def __init__(self, ct_id, ct_data, fluid: Fluid, num_timesteps, load_method, hybrid_time_array):
         self.name = ct_id
         self.comp_type = SimCompType.COOLING_TOWER
         self.cp_fic_air = None
@@ -1613,14 +1613,25 @@ class CoolingTower:
         weather_wbt = np.array(get_loads(self.name + "_WBT_weather",SimCompType.COOLING_TOWER.name,ct_data["WBT_weather_data"],),dtype=float)
         weather_dbt = np.array(get_loads(self.name + "_DBT_weather",SimCompType.COOLING_TOWER.name,ct_data["DBT_weather_data"],),dtype=float)
 
-        # Repeat annual weather for simulations longer than one year
-        number_of_repetitions = math.ceil(num_timesteps / len(weather_wbt))
-        self.weather_wbt = np.tile(weather_wbt, number_of_repetitions,)[:num_timesteps]
-        self.weather_dbt = np.tile(weather_dbt, number_of_repetitions,)[:num_timesteps]
+        if load_method == "hybrid":
+            self.t_wb_air_in_array = self.generate_hybrid_wbt(weather_wbt, hybrid_time_array)
+            self.cold_fraction, self.dbt_allows_operation = self.generate_hybrid_dbt(weather_dbt, hybrid_time_array)
 
-        # Known outdoor-air conditions for every timestep
-        self.t_wb_air_in_array = self.weather_wbt.copy()
-        self.t_db_air_in_array = self.weather_dbt.copy()
+        elif load_method == "hourly":
+            # Repeat annual weather for simulations longer than one year
+            number_of_repetitions = math.ceil(num_timesteps / len(weather_wbt))
+            self.weather_wbt = np.tile(weather_wbt, number_of_repetitions,)[:num_timesteps]
+            self.weather_dbt = np.tile(weather_dbt, number_of_repetitions,)[:num_timesteps]
+
+            # Known outdoor-air conditions for every timestep
+            self.t_wb_air_in_array = self.weather_wbt.copy()
+            self.t_db_air_in_array = self.weather_dbt.copy()
+
+        else:
+            raise ValueError(
+                f"Unsupported load_method {load_method!r}. Expected 'hybrid' or 'hourly'."
+            )
+
         self.h_air_in_array = np.array([self.wbt_to_enthalpy(wbt) for wbt in self.t_wb_air_in_array], dtype=float,)
 
         # for generating matrix
@@ -1633,8 +1644,9 @@ class CoolingTower:
 
         # Initialize current scalar air conditions using the first weather value
         self.t_wb_air_in = float(self.t_wb_air_in_array[0])
-        self.t_db_air_in = float(self.t_db_air_in_array[0])
         self.h_air_in = float(self.h_air_in_array[0])
+        if load_method == "hourly":
+            self.t_db_air_in = float(self.t_db_air_in_array[0])
 
         # The tower is bypassed during the first timestep, so initially outlet = inlet
         self.t_wb_air_out = self.t_wb_air_in
@@ -1668,6 +1680,97 @@ class CoolingTower:
         self.t_fluid_in = np.zeros(num_timesteps)
         self.t_fluid_out = np.zeros(num_timesteps)
 
+    def generate_hybrid_wbt(
+            self,
+            hourly_wbt: np.ndarray,
+            time_array: np.ndarray,
+    ) -> np.ndarray:
+        """Calculate one enthalpy-equivalent WBT per hybrid interval."""
+        hourly_enthalpy = np.array(
+            [self.wbt_to_enthalpy(wbt) for wbt in hourly_wbt],
+            dtype=float,
+        )
+        hybrid_wbt = np.empty(len(time_array) - 1, dtype=float)
+
+        for j, (start, end) in enumerate(zip(time_array[:-1], time_array[1:])):
+            # Hour k represents the interval [k, k + 1).
+            hour_indices = np.arange(math.floor(start), math.ceil(end))
+            overlap_hours = np.maximum(
+                0.0,
+                np.minimum(hour_indices + 1, end)
+                - np.maximum(hour_indices, start),
+            )
+
+            # Repeat the hourly weather record for multiyear simulations.
+            weather_indices = hour_indices % len(hourly_wbt)
+            equivalent_enthalpy = np.average(
+                hourly_enthalpy[weather_indices],
+                weights=overlap_hours,
+            )
+
+        #     if j < 4:
+        #         print(f"\nFirst hybrid interval: {start:.4f}–{end:.4f} h")
+        #         for hour_idx, weather_idx, overlap in zip(
+        #                 hour_indices, weather_indices, overlap_hours
+        #         ):
+        #             print(
+        #                 f"Hour {hour_idx + 1:2d} | "
+        #                 f"Enthalpy = {hourly_enthalpy[weather_idx]:.6f} kJ/kg dry air | "
+        #                 f"Overlap = {overlap:.4f} h"
+        #             )
+        #         print(f"Equivalent enthalpy = {equivalent_enthalpy:.6f} kJ/kg dry air")
+        #
+        #     hybrid_wbt[j] = self.enthalpy_to_wbt(
+        #         equivalent_enthalpy,
+        #     )
+        #
+        # print(f"\n{self.name}: {len(hybrid_wbt)} hybrid WBT values")
+        # for end_time, wbt in zip(time_array[1:21], hybrid_wbt[:20]):
+        #     print(f"Timestep ending at {end_time:10.3f} h | WBT = {wbt:7.2f} °C")
+
+        return hybrid_wbt
+
+    def generate_hybrid_dbt(self, hourly_dbt, time_array):
+        """Return the cold fraction and DBT operating permission for each interval."""
+        hourly_dbt = np.asarray(hourly_dbt, dtype=float)
+        cold_fraction = np.empty(len(time_array) - 1, dtype=float)
+        dbt_allows_operation = np.empty(len(time_array) - 1, dtype=bool)
+
+        for j, (start, end) in enumerate(zip(time_array[:-1], time_array[1:])):
+            hour_indices = np.arange(int(np.floor(start)), int(np.ceil(end)))
+            weather_indices = hour_indices % len(hourly_dbt)
+
+            overlap_hours = np.maximum(
+                0.0,
+                np.minimum(hour_indices + 1, end) - np.maximum(hour_indices, start),
+            )
+
+            dbt = hourly_dbt[weather_indices]
+            cold = dbt <= 5.0
+            total_hours = overlap_hours.sum()
+            cold_hours = overlap_hours[cold].sum()
+
+            cold_fraction[j] = cold_hours / total_hours
+            dbt_allows_operation[j] = cold_fraction[j] <= 0.05
+
+            # if j < 4:
+            #     print(f"\nHybrid interval {j + 1}: {start:.4f}–{end:.4f} h")
+            #     for hour_idx, temperature, overlap, is_cold in zip(
+            #             hour_indices, dbt, overlap_hours, cold
+            #     ):
+            #         print(
+            #             f"Hour {hour_idx + 1:2d} | "
+            #             f"DBT = {temperature:7.2f} °C | "
+            #             f"Overlap = {overlap:.4f} h | "
+            #             f"Cold = {is_cold}"
+            #         )
+            #     print(f"Total interval hours = {total_hours:.4f} h")
+            #     print(f"Total cold hours = {cold_hours:.4f} h")
+            #     print(f"Cold fraction = {cold_fraction[j]:.2%}")
+            #     print(f"DBT allows operation = {dbt_allows_operation[j]}")
+
+        return cold_fraction, dbt_allows_operation
+
     def wbt_to_enthalpy(self, wbt: float) -> float:
         atmospheric_pressure = 101.325  # kPa
         saturation_pressure = 0.61078 * math.exp((17.2694 * wbt) / (wbt + 237.29))
@@ -1675,7 +1778,7 @@ class CoolingTower:
         enthalpy = (1.006 * wbt + saturation_humidity_ratio * (2501 + 1.86 * wbt))
         return enthalpy
 
-    def enthalpy_to_wbt(self, enthalpy):
+    def enthalpy_to_wbt(self, enthalpy, low=-10.0, high=40.0):
         """
         Convert saturated-air enthalpy [kJ/kg dry air]
         to wet-bulb temperature [°C].
@@ -1684,7 +1787,6 @@ class CoolingTower:
         Assumes atmospheric pressure: 101.325 kPa.
         """
         pressure = 101.325
-        low, high = 0.0, 40.0
 
         for _ in range(50):
             wbt = (low + high) / 2.0
@@ -1784,14 +1886,16 @@ class CoolingTower:
 
         return self.CT_effect
 
-    def generate_matrix(self, i, m_loop):
+    def generate_matrix(self, i, m_loop, load_method):
         # Current weather-array index
         j = i - 1
 
         # Known inlet-air conditions for the current timestep
         self.t_wb_air_in = float(self.t_wb_air_in_array[j])
-        self.t_db_air_in = float(self.t_db_air_in_array[j])
         self.h_air_in = float(self.h_air_in_array[j])
+
+        if load_method == "hourly":
+            self.t_db_air_in = float(self.t_db_air_in_array[j])
 
         # rows information
         # row_index = T_fluid_in, row_index + 1 = T_w_in,  row_index + 2 = T_w_out,
@@ -1802,37 +1906,60 @@ class CoolingTower:
         row3 = np.zeros(self.matrix_size, dtype=float)
         row4 = np.zeros(self.matrix_size, dtype=float)
 
-        # Determine cooling-tower operation using the previous hour
+        # # Determine cooling-tower operation using the previous hour
+        # if i == 1:
+        #     self.operating = False
+        # else:
+        #     previous_index = i - 2
+        #
+        #     # Fluid temperature from the previous solved timestep
+        #     previous_fluid_temperature = self.t_fluid_in[previous_index]
+        #
+        #     # Current-hour DBT is already available from weather data
+        #     current_dbt = self.t_db_air_in
+        #
+        #     if self.operating:
+        #         # Keep the CT operating while BOTH temperatures remain
+        #         # above their OFF thresholds.
+        #         self.operating = (
+        #                 previous_fluid_temperature
+        #                 >= self.fluid_temperature_off_setpoint
+        #                 and current_dbt
+        #                 >= self.DBT_off_setpoint
+        #         )
+        #
+        #     else:
+        #         # Turn the CT on only when BOTH temperatures reach
+        #         # their ON thresholds.
+        #         self.operating = (
+        #                 previous_fluid_temperature
+        #                 >= self.fluid_temperature_on_setpoint
+        #                 and current_dbt
+        #                 >= self.DBT_on_setpoint
+        #         )
+
+        # Determine cooling-tower operation for the current timestep
         if i == 1:
             self.operating = False
         else:
-            previous_index = i - 2
-
-            # Fluid temperature from the previous solved timestep
-            previous_fluid_temperature = self.t_fluid_in[previous_index]
-
-            # Current-hour DBT is already available from weather data
-            current_dbt = self.t_db_air_in
+            previous_fluid_temperature = self.t_fluid_in[j - 1]
 
             if self.operating:
-                # Keep the CT operating while BOTH temperatures remain
-                # above their OFF thresholds.
-                self.operating = (
-                        previous_fluid_temperature
-                        >= self.fluid_temperature_off_setpoint
-                        and current_dbt
-                        >= self.DBT_off_setpoint
-                )
-
+                fluid_setpoint = self.fluid_temperature_off_setpoint
+                dbt_setpoint = self.DBT_off_setpoint
             else:
-                # Turn the CT on only when BOTH temperatures reach
-                # their ON thresholds.
-                self.operating = (
-                        previous_fluid_temperature
-                        >= self.fluid_temperature_on_setpoint
-                        and current_dbt
-                        >= self.DBT_on_setpoint
-                )
+                fluid_setpoint = self.fluid_temperature_on_setpoint
+                dbt_setpoint = self.DBT_on_setpoint
+
+            if load_method == "hybrid":
+                dbt_allows_operation = self.dbt_allows_operation[j]
+            else:
+                dbt_allows_operation = self.t_db_air_in >= dbt_setpoint
+
+            self.operating = (
+                    previous_fluid_temperature >= fluid_setpoint
+                    and dbt_allows_operation
+            )
 
         if not self.operating:
             self.operating_array[j] = False
@@ -2391,6 +2518,8 @@ class GHEHPSystem:
                     ct_data=this_ct_data,
                     fluid= self.fluid,
                     num_timesteps=self.num_timesteps,
+                    load_method=self.load_method,
+                    hybrid_time_array=self.time_array
                 )
                 cooling_towers.append(this_ct)
 
@@ -3103,6 +3232,7 @@ class GHEHPSystem:
                     rows, rhs = this_comp.generate_matrix(
                         idx_timestep,
                         mass_loop,
+                        self.load_method
                     )
                 else:
                     rows, rhs = this_comp.generate_matrix(
@@ -3223,7 +3353,10 @@ class GHEHPSystem:
                 output_columns[f"{this_comp.name}:Fluid Outlet Temperature [C]"] = this_comp.t_fluid_out
                 output_columns[f"{this_comp.name}:Water Inlet Temperature [C]"] = this_comp.t_water_in
                 output_columns[f"{this_comp.name}:Water Outlet Temperature [C]"] = this_comp.t_water_out
-                output_columns[f"{this_comp.name}:Air Inlet DBT [C]"] = this_comp.t_db_air_in_array
+                if self.load_method == "hourly":
+                    output_columns[f"{this_comp.name}:Air Inlet DBT [C]"] = this_comp.t_db_air_in_array
+                else:
+                    output_columns[f"{this_comp.name}:DBT Allows Operation"] = this_comp.dbt_allows_operation
                 output_columns[f"{this_comp.name}:Air Inlet WBT [C]"] = this_comp.t_wb_air_in_array
                 output_columns[f"{this_comp.name}:Air Outlet WBT [C]"] = this_comp.t_wb_air_out_array
                 output_columns[f"{this_comp.name}: Cooling Tower Effectiveness"] = this_comp.CT_effectiveness_array
