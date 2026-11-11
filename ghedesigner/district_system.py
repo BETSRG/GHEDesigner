@@ -1720,9 +1720,9 @@ class CoolingTower:
         #             )
         #         print(f"Equivalent enthalpy = {equivalent_enthalpy:.6f} kJ/kg dry air")
         #
-        #     hybrid_wbt[j] = self.enthalpy_to_wbt(
-        #         equivalent_enthalpy,
-        #     )
+            hybrid_wbt[j] = self.enthalpy_to_wbt(
+                equivalent_enthalpy,
+            )
         #
         # print(f"\n{self.name}: {len(hybrid_wbt)} hybrid WBT values")
         # for end_time, wbt in zip(time_array[1:21], hybrid_wbt[:20]):

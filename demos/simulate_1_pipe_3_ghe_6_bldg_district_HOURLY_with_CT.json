@@ -329,8 +329,8 @@
       "cp_moist_air": 1025,
       "loop_fraction": 0.3,
       "beta_loop_to_HX": 1.0,
-      "fluid_temperature_off_setpoint": 24,
-      "fluid_temperature_on_setpoint": 25,
+      "fluid_temperature_off_setpoint": 25,
+      "fluid_temperature_on_setpoint": 24,
       "DBT_off_setpoint": 5.0,
       "DBT_on_setpoint": 5.0,
       "delta_P_CT_HX_ref": 53540,
@@ -350,7 +350,7 @@
     }
   },
   "simulation_control": {
-    "simulation_years": 1,
+    "simulation_years": 20,
     "load_method": "HOURLY",
      "constant_cop": false,
     "horizontal_simulation_considered": false
