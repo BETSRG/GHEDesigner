@@ -326,7 +326,7 @@
     "CL_efficiency": 0.2
   },
   "simulation_control": {
-    "simulation_years": 1,
+    "simulation_years": 20,
     "horizontal_simulation_considered": false,
     "constant_cop": false,
     "load_method": "HOURLY"
