@@ -1609,6 +1609,9 @@ class CoolingTower:
         self.power_CT_air_side = np.zeros(num_timesteps)
         self.total_power = np.zeros(num_timesteps)
 
+        self.rtf = 0.0
+        self.rtf_array = np.zeros(num_timesteps)
+
         # Read weather data
         weather_wbt = np.array(get_loads(self.name + "_WBT_weather",SimCompType.COOLING_TOWER.name,ct_data["WBT_weather_data"],),dtype=float)
         weather_dbt = np.array(get_loads(self.name + "_DBT_weather",SimCompType.COOLING_TOWER.name,ct_data["DBT_weather_data"],),dtype=float)
@@ -1616,6 +1619,7 @@ class CoolingTower:
         if load_method == "hybrid":
             self.t_wb_air_in_array = self.generate_hybrid_wbt(weather_wbt, hybrid_time_array)
             self.cold_fraction, self.dbt_allows_operation = self.generate_hybrid_dbt(weather_dbt, hybrid_time_array)
+            self.dbt_rtf = 1.0 - self.cold_fraction
 
         elif load_method == "hourly":
             # Repeat annual weather for simulations longer than one year
@@ -1939,8 +1943,30 @@ class CoolingTower:
         #         )
 
         # Determine cooling-tower operation for the current timestep
+        # if i == 1:
+        #     self.operating = False
+        # else:
+        #     previous_fluid_temperature = self.t_fluid_in[j - 1]
+        #
+        #     if self.operating:
+        #         fluid_setpoint = self.fluid_temperature_off_setpoint
+        #         dbt_setpoint = self.DBT_off_setpoint
+        #     else:
+        #         fluid_setpoint = self.fluid_temperature_on_setpoint
+        #         dbt_setpoint = self.DBT_on_setpoint
+        #
+        #     if load_method == "hybrid":
+        #         dbt_allows_operation = self.dbt_allows_operation[j]
+        #     else:
+        #         dbt_allows_operation = self.t_db_air_in >= dbt_setpoint
+        #
+        #     self.operating = (
+        #             previous_fluid_temperature >= fluid_setpoint
+        #             and dbt_allows_operation
+        #     )
+
         if i == 1:
-            self.operating = False
+            self.rtf = 0.0
         else:
             previous_fluid_temperature = self.t_fluid_in[j - 1]
 
@@ -1952,14 +1978,17 @@ class CoolingTower:
                 dbt_setpoint = self.DBT_on_setpoint
 
             if load_method == "hybrid":
-                dbt_allows_operation = self.dbt_allows_operation[j]
+                available_rtf = self.dbt_rtf[j]
             else:
-                dbt_allows_operation = self.t_db_air_in >= dbt_setpoint
+                available_rtf = float(self.t_db_air_in >= dbt_setpoint)
 
-            self.operating = (
-                    previous_fluid_temperature >= fluid_setpoint
-                    and dbt_allows_operation
-            )
+            if previous_fluid_temperature >= fluid_setpoint:
+                self.rtf = available_rtf
+            else:
+                self.rtf = 0.0
+
+        self.operating = self.rtf > 0.0
+        self.rtf_array[j] = self.rtf
 
         if not self.operating:
             self.operating_array[j] = False
@@ -2014,10 +2043,20 @@ class CoolingTower:
         row3[self.row_index + 3] = - self.mass_flow_CT_loop * self.cp_fluid
         rhs3 = 0.0
 
-        # Loop energy balance
-        row4[self.row_index] = (m_loop - self.mass_flow_CT_loop) * self.cp_fluid
-        row4[self.row_index + 3] = self.mass_flow_CT_loop * self.cp_fluid
-        row4[self.downstream_index] = - m_loop * self.cp_fluid
+        # # Loop energy balance
+        #
+        # row4[self.row_index] = (m_loop - self.mass_flow_CT_loop) * self.cp_fluid
+        # row4[self.row_index + 3] = self.mass_flow_CT_loop * self.cp_fluid
+        # row4[self.downstream_index] = - m_loop * self.cp_fluid
+        # rhs4 = 0.0
+
+        # Interval-average loop energy balance.
+        # HX temperatures and equipment flows represent the ON state.
+        effective_branch_flow = self.rtf * self.mass_flow_CT_loop
+
+        row4[self.row_index] = (m_loop - effective_branch_flow) * self.cp_fluid
+        row4[self.row_index + 3] = (effective_branch_flow * self.cp_fluid)
+        row4[self.downstream_index] = -m_loop * self.cp_fluid
         rhs4 = 0.0
 
         rows = [row1, row2, row3, row4]
@@ -2063,6 +2102,12 @@ class CoolingTower:
             self.power_CT_air_side = (delta_P_CT_air_side * air_flow / (self.density_air * self.CT_fan_efficiency))
         else:
             self.power_CT_air_side[:] = 0.0
+
+        # Convert ON-state power to interval-average power
+        self.power_HX_loop_side *= self.rtf_array
+        self.power_HX_CT_side *= self.rtf_array
+        self.power_CT_air_side *= self.rtf_array
+
         self.total_power = self.power_HX_loop_side + self.power_HX_CT_side + self.power_CT_air_side
         return self.total_power
 
@@ -2079,7 +2124,15 @@ class CoolingTower:
                     + self.C_water * (self.t_water_in[idx_timestep-1] - self.t_water_out[idx_timestep-1])
                     / (self.mass_flow_CT_air * 1000)
             )
-            self.CT_heat_rejection[idx_timestep - 1] = (self.h_air_out - self.h_air_in) * self.mass_flow_CT_air * 1000
+            #self.CT_heat_rejection[idx_timestep - 1] = (self.h_air_out - self.h_air_in) * self.mass_flow_CT_air * 1000
+            # Interval-average heat rejection [W]
+            self.CT_heat_rejection[idx_timestep - 1] = (
+                    self.rtf_array[idx_timestep - 1]
+                    * (self.h_air_out - self.h_air_in)
+                    * self.mass_flow_CT_air
+                    * 1000
+            )
+
             self.t_wb_air_out = self.enthalpy_to_wbt(self.h_air_out)
         else:
             # No air-side heat transfer when tower is bypassed
