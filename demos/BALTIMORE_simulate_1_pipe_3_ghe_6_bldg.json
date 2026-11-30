@@ -63,7 +63,7 @@
       },
       "design_flow_rate": 0.296,
       "design_pressure_loss": 25000,
-      "pump_efficiency": 0.2,
+      "pump_efficiency": 0.49,
       "heating_performance": {
         "a": -7.13e-5,
         "b": 0.00534,
@@ -86,7 +86,7 @@
       },
       "design_flow_rate": 0.495,
       "design_pressure_loss": 25000,
-      "pump_efficiency": 0.2,
+      "pump_efficiency": 0.49,
       "heating_performance": {
         "a": -7.86e-5,
         "b": 0.00539,
@@ -109,7 +109,7 @@
       },
       "design_flow_rate": 0.693,
       "design_pressure_loss": 25000,
-      "pump_efficiency": 0.2,
+      "pump_efficiency": 0.49,
       "heating_performance": {
         "a": -6.8e-5,
         "b": 0.00497,
@@ -132,7 +132,7 @@
       },
       "design_flow_rate": 0.425,
       "design_pressure_loss": 25000,
-      "pump_efficiency": 0.2,
+      "pump_efficiency": 0.49,
       "heating_performance": {
         "a": -6.06e-5,
         "b": 0.0051,
@@ -146,10 +146,12 @@
   },
   "building": {
     "building1_htg_clg": {
+      "nominal_flow": 23.03,
       "heating_load": {
         "column_name": "B1Z1_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
         "heat_pump_cop": 4.4,
+
         "heat_pump_name": "hp1"
       },
       "cooling_load": {
@@ -160,6 +162,7 @@
       }
     },
     "building1_dhw": {
+      "nominal_flow":1.52,
       "heating_load": {
         "column_name": "B1Z2_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
@@ -168,6 +171,7 @@
       }
     },
     "building2_htg_clg": {
+      "nominal_flow": 10.31,
       "heating_load": {
         "column_name": "B2Z1_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
@@ -182,6 +186,7 @@
       }
     },
     "building2_dhw": {
+      "nominal_flow": 0.1,
       "heating_load": {
         "column_name": "B2Z2_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
@@ -190,6 +195,7 @@
       }
     },
     "building3_htg_clg": {
+      "nominal_flow": 2.97,
       "heating_load": {
         "column_name": "B3Z1_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
@@ -204,6 +210,7 @@
       }
     },
     "building3_dhw": {
+      "nominal_flow": 0.63,
       "heating_load": {
         "column_name": "B3Z2_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
@@ -220,6 +227,7 @@
   "ground_heat_exchanger": {
     "ghe1": {
       "flow_rate": 0.113,
+      "nominal_flow": 34.72,
       "flow_type": "BOREHOLE",
       "grout": {
         "conductivity": 1,
@@ -249,6 +257,7 @@
     },
     "ghe2": {
       "flow_rate": 0.113,
+      "nominal_flow": 17.36,
       "flow_type": "BOREHOLE",
       "grout": {
         "conductivity": 1,
@@ -278,6 +287,7 @@
     },
     "ghe3": {
       "flow_rate": 0.113,
+      "nominal_flow": 5.79,
       "flow_type": "BOREHOLE",
       "grout": {
         "conductivity": 1,
@@ -320,13 +330,13 @@
     "ISHX_delta_P": 1.0
   },
   "efficiency": {
-    "HP_cp_efficiency": 0.2,
-    "ISHX_cp_efficiency": 0.2,
-    "ghe_cp_efficiency": 0.2,
-    "CL_efficiency": 0.2
+    "HP_cp_efficiency": 0.49,
+    "ISHX_cp_efficiency": 0.49,
+    "ghe_cp_efficiency": 0.49,
+    "CL_efficiency": 0.49
   },
   "simulation_control": {
-    "simulation_years": 1,
+    "simulation_years": 20,
     "horizontal_simulation_considered": false,
     "constant_cop": false,
     "load_method": "HOURLY"

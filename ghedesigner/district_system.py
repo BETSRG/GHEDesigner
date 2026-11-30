@@ -834,6 +834,7 @@ class GHX(BaseSimComp):
     ):
         super().__init__()
         self.name = ghe_id
+        self.nominal_flow = float(ghe_data["nominal_flow"])
         self.comp_type = SimCompType.GROUND_HEAT_EXCHANGER
         self.height = None
         self.m_dot_total = None
@@ -1174,8 +1175,8 @@ class GHX(BaseSimComp):
                     ghe_object.bhe.init_temp
                 )
             )
-            if self.nbh == 300:
-                print(self.bh_effective_resist)
+            # if self.nbh == 300:
+            #     print(self.bh_effective_resist)
 
             # Update C_n using the current effective resistance
             self.c_n[idx_timestep - 1] = (
@@ -1275,6 +1276,7 @@ class Building(BaseSimComp):
     ):
         super().__init__()
         self.name = bldg_id
+        self.nominal_flow = bldg_data.get("nominal_flow")
         self.comp_type = SimCompType.BUILDING
         self.matrix_size: int | None = None
         self.cp: float | None = None
@@ -1647,21 +1649,38 @@ class Building(BaseSimComp):
 
         self.power_hp_tot = self.power_hp_clg + self.power_hp_htg
 
-        # power consumed by circulating pump
-        if self.heating_exists:
-            if self.heating_fixed_cop is not None:
-                self.power_circ_pump = 0.0
-            else:
-                self.power_circ_pump = (
-                    self.m_flow / (self.fluid.rho * self.hp_htg.pump_efficiency) * self.hp_htg.design_pressure_loss
-                )
-        if self.cooling_exists:
-            if self.cooling_fixed_cop:
-                self.power_circ_pump = 0.0
-            else:
-                self.power_circ_pump = (
-                    self.m_flow / (self.fluid.rho * self.hp_clg.pump_efficiency) * self.hp_clg.design_pressure_loss
-                )
+        # # power consumed by circulating pump
+        # if self.heating_exists:
+        #     if self.heating_fixed_cop is not None:
+        #         self.power_circ_pump = 0.0
+        #     else:
+        #         self.power_circ_pump = (
+        #             self.m_flow / (self.fluid.rho * self.hp_htg.pump_efficiency) * self.hp_htg.design_pressure_loss
+        #         )
+        # if self.cooling_exists:
+        #     if self.cooling_fixed_cop:
+        #         self.power_circ_pump = 0.0
+        #     else:
+        #         self.power_circ_pump = (
+        #             self.m_flow / (self.fluid.rho * self.hp_clg.pump_efficiency) * self.hp_clg.design_pressure_loss
+        #         )
+
+        # Use the configured heat pump's design conditions.
+        hp = None
+        if self.cooling_exists and self.cooling_fixed_cop is None:
+            hp = self.hp_clg
+        elif self.heating_exists and self.heating_fixed_cop is None:
+            hp = self.hp_htg
+
+        if hp is None:
+            self.power_circ_pump = np.zeros_like(self.m_flow)
+        else:
+            mass_flow = np.abs(self.m_flow)
+            mass_flow_ref = self.nominal_flow
+            delta_p_hp = hp.design_pressure_loss * (mass_flow / mass_flow_ref) ** 2
+            self.power_circ_pump = (
+                    delta_p_hp * (mass_flow / self.fluid.rho) / hp.pump_efficiency
+            )
 
 
 class GHEHPSystem:
@@ -2806,9 +2825,11 @@ class GHEHPSystem:
     def calc_ghe_energy(self):
         for this_comp in self.components:
             if this_comp.comp_type == SimCompType.GROUND_HEAT_EXCHANGER:
-                this_comp.mass_flow_ref = np.max(this_comp.mass_flow_ghe_array)
+                #this_comp.mass_flow_ref = np.max(this_comp.mass_flow_ghe_array)
+                this_comp.mass_flow_ref = this_comp.nominal_flow
                 delta_P_ghe = (this_comp.mass_flow_ghe_array/this_comp.mass_flow_ref)**2 * self.delta_P_ref_ghe
                 this_comp.pump_power_ghe = delta_P_ghe * (this_comp.mass_flow_ghe_array/self.fluid.rho) / self.ghe_cp_efficiency
+                #print(self.delta_P_ref_ghe, self.ghe_cp_efficiency, this_comp.mass_flow_ref)
 
     def create_output(
         self,
