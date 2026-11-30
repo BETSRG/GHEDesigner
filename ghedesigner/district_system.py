@@ -430,7 +430,7 @@ class CoupledHorizontalPipe(BaseSimComp):
         q_prime_odd_interp,
         beta: float,
         ugt_avg: float,
-        ugt_amp1: float,
+        ugt_amp1: float,df
         ugt_phase1: float,
         ugt_amp2: float,
         ugt_phase2: float,
@@ -987,46 +987,77 @@ class GHX(BaseSimComp):
         self.height = ghe_object.bhe.borehole.H
         self.nbh = ghe_object.nbh
 
-        # # Characteristic time
-        # self.ts = ghe_object.bhe_eq.t_s
-        #
-        # # Read the same external g-function for every GHE
-        # g_function_csv_path = (Path(__file__).resolve().parent / "gfunction_GLHEPro.csv")
-        #
-        # g_function_data = pd.read_csv(g_function_csv_path)
-        #
-        # ln_t_ts_external = g_function_data["ln(t/ts)"].to_numpy(dtype=float)
-        # g_external = g_function_data["g-function"].to_numpy(dtype=float)
-        #
-        # # Sort the data by ln(t/ts)
-        # sort_indices = np.argsort(ln_t_ts_external)
-        # ln_t_ts_external = ln_t_ts_external[sort_indices]
-        # g_external = g_external[sort_indices]
-        #
-        # # This replaces the GHEDesigner-generated g-function
-        # self.g = interpolate.interp1d(
-        #     ln_t_ts_external,
-        #     g_external,
-        #     kind="linear",
-        #     bounds_error=True,
-        # )
-        #
-        # print(f"{self.name}: external g-function is being used.")
-
         b_over_h = self.b / self.height
         ghe_object.bhe_eq.calc_sts_g_functions()
         self.g, _ = ghe_object.grab_g_function(b_over_h)
         self.ts = ghe_object.bhe_eq.t_s
+
+        # Force the Modelica-generated g-function
+        if self.nbh not in MODELICA_G_FILES:
+            raise ValueError(
+                f"No Modelica g-function CSV is assigned for "
+                f"{self.nbh} boreholes."
+            )
+
+        csv_file = MODELICA_G_FILES[self.nbh]
+
+        modelica_data = np.loadtxt(
+            csv_file,
+            delimiter=",",
+            skiprows=1,
+        )
+
+        # CSV column 0 = time in seconds
+        # CSV column 1 = dimensionless g-function
+        modelica_time = modelica_data[:, 0]
+        modelica_g = modelica_data[:, 1]
+
+        # Remove time zero because log(0) is undefined
+        valid = (
+                np.isfinite(modelica_time)
+                & np.isfinite(modelica_g)
+                & (modelica_time > 0.0)
+        )
+
+        modelica_time = modelica_time[valid]
+        modelica_g = modelica_g[valid]
+
+        def forced_modelica_g(lntts):
+            # Convert ln(t/ts) back into physical time in seconds
+            time_seconds = np.exp(lntts) * self.ts
+
+            # Interpolate the Modelica curve in logarithmic time
+            return np.interp(
+                np.log(time_seconds),
+                np.log(modelica_time),
+                modelica_g,
+            )
+
+        # Replace GHEDesigner's combined g-function
+        self.g = forced_modelica_g
+        g_at_one_hour = float(
+            self.g(
+                np.array([
+                    np.log(3600.0 * 8760 / self.ts)
+                ])
+            )[0]
+        )
+
+        print(
+            f"{self.name}: using Modelica file '{csv_file}'"
+        )
+        print(
+            f"{self.name}: Modelica g(8760 hrs) = "
+            f"{g_at_one_hour:.6f}"
+        )
+
         self.bh_effective_resist = ghe_object.bhe.calc_effective_borehole_resistance()
-
-
        # # Printing borehole thermal resistance
        #  rb_local = ghe_object.bhe.bhr_borehole._bh.calc_local_bh_resistance(
        #      ghe_object.bhe.m_flow_borehole,
        #      ghe_object.bhe.init_temp,
        #  )
        #  print(f"Local borehole thermal resistance R_b = {rb_local:.6f} m·K/W")
-
         self.dq = np.zeros(self.num_timesteps, dtype=float)
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
         self.gfunction_evals = self.g(self.dim_less_time)

@@ -9,6 +9,14 @@ from scipy.interpolate import interp1d, lagrange
 
 from ghedesigner.enums import BHType
 
+USE_MODELICA_G_FUNCTION = True
+
+MODELICA_G_FILES = {
+    300: r"C:\Users\nbast\Desktop\GHE1_Modelica_g_function.csv",
+    150: r"C:\Users\nbast\Desktop\GHE2_Modelica_g_function.csv",
+    50:  r"C:\Users\nbast\Desktop\GHE3_Modelica_g_function.csv",
+}
+
 pyg_bh_type_map = {
     BHType.SINGLEUTUBE.name: PygBHType.SINGLE_UTUBE.name,
     BHType.DOUBLEUTUBESERIES.name: PygBHType.DOUBLE_UTUBE_SERIES.name,
