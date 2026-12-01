@@ -1,6 +1,10 @@
+from collections.abc import Sequence
+
+import numpy as np
 from scp import get_fluid
 from scp.base_fluid import BaseFluid
 
+from ghedesigner.constants import HOURS_IN_YEAR
 from ghedesigner.enums import FluidType
 
 
@@ -94,17 +98,65 @@ class Grout(ThermalProperty):
 
 
 class Soil(ThermalProperty):
-    def __init__(self, k: float, rho_cp: float, ugt: float) -> None:
+    def __init__(
+        self,
+        k: float,
+        rho_cp: float,
+        ugt: float | None = None,
+        ugt_hourly: Sequence[float] | np.ndarray | None = None,
+    ) -> None:
+        """
+        :param k: soil thermal conductivity (W/m-K)
+        :param rho_cp: soil volumetric heat capacity (J/m3-K)
+        :param ugt: constant undisturbed ground temperature (C). If omitted, the mean of ugt_hourly is used.
+        :param ugt_hourly: optional one-year (8760 values) hourly undisturbed ground temperature (C), starting at
+            hour 1 of the year. The series repeats every year of the simulation.
+        """
         # Make variables from ThermalProperty available to Pipe
         super().__init__(k, rho_cp)
 
         # Soil specific parameters
+        self.ugt_hourly: np.ndarray | None = None
+        if ugt_hourly is not None:
+            values = np.asarray(ugt_hourly, dtype=float)
+            if values.ndim != 1 or values.size != HOURS_IN_YEAR:
+                raise ValueError(
+                    f"Hourly undisturbed ground temperature must have exactly {HOURS_IN_YEAR} values, got {values.size}"
+                )
+            if not np.all(np.isfinite(values)):
+                raise ValueError("Hourly undisturbed ground temperature values must all be finite")
+            self.ugt_hourly = values
+
+        if ugt is None:
+            if self.ugt_hourly is None:
+                raise ValueError("Either a constant or an hourly undisturbed ground temperature is required")
+            ugt = float(np.mean(self.ugt_hourly))
+        # Representative constant value; used for property evaluation, heat pump curves, and reporting
         self.ugt = ugt
         self.alpha = k / rho_cp
+
+    @property
+    def has_hourly_ugt(self) -> bool:
+        return self.ugt_hourly is not None
+
+    def ugt_at_hours(self, hours: Sequence[float] | np.ndarray) -> np.ndarray:
+        """
+        Undisturbed ground temperature at the given simulation hours.
+
+        Hours are 1-based, i.e. hour 1 is the first hour of the year. When an hourly profile is defined it is
+        repeated every 8760 hours; otherwise the constant value is returned.
+        """
+        hours_arr = np.asarray(hours, dtype=float)
+        if self.ugt_hourly is None:
+            return np.full(hours_arr.shape, self.ugt, dtype=float)
+        idx = (np.ceil(hours_arr).astype(np.int64) - 1) % HOURS_IN_YEAR
+        return self.ugt_hourly[idx]
 
     def as_dict(self) -> dict:
         output = super().as_dict()
         output["undisturbed_ground_temperature"] = {"value": self.ugt, "units": "C"}
+        if self.ugt_hourly is not None:
+            output["undisturbed_ground_temperature_profile"] = "hourly (8760 values, repeated annually)"
         return output
 
     def to_input(self) -> dict:

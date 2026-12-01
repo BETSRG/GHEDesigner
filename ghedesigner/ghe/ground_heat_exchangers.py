@@ -74,6 +74,11 @@ class GHE:
             # list of change in borehole wall temperatures
             self.dTb: list[float] = []
 
+        # Absolute temperature series from the most recent simulation
+        self.tg_series: np.ndarray = np.empty((0,), dtype=np.float64)
+        self.tb_series: np.ndarray = np.empty((0,), dtype=np.float64)
+        self.tf_mean_series: np.ndarray = np.empty((0,), dtype=np.float64)
+
     def as_dict(self) -> dict:
         output = {
             "title": f"GHEDesigner GHE Output - Version {VERSION}",
@@ -134,30 +139,33 @@ class GHE:
         ts = self.bhe_eq.t_s  # (-)
         two_pi_k = TWO_PI * self.bhe.soil.k  # (W/m.K)
         h = self.bhe.borehole.H  # (meters)
-        tg = self.bhe.soil.ugt  # (Celsius)
+        # Undisturbed ground temperature at each step (Celsius). Constant unless an hourly profile is given.
+        tg = self.bhe.soil.ugt_at_hours(time_values[1:])
         rb = self.bhe.calc_effective_borehole_resistance()  # (m.K/W)
         m_dot = self.bhe.m_flow_borehole  # (kg/s)
         cp = self.bhe.fluid.cp  # (J/kg.s)
 
-        hp_eft: list[float] = []
-        delta_tb: list[float] = []
+        delta_tb_arr = np.empty(n, dtype=float)
         for i in range(1, n + 1):
             # Take the last i elements of the reversed time array
             _time = time_values[i] - time_values[0:i]
-            # _time = time_values_reversed[n - i:n]
             g_values = g(np.log((_time * SEC_IN_HR) / ts))
             # Tb = Tg + (q_dt * g)  (Equation 2.12)
-            delta_tb_i = (q_dot_b_dt[0:i] / h / two_pi_k).dot(g_values)
-            # Tf = Tb + q_i * R_b^* (Equation 2.13)
-            tb = tg + delta_tb_i
-            # Bulk fluid temperature
-            tf_bulk = tb + q_dot_b[i] / h * rb
-            # T_out = T_f - Q / (2 * m_dot cp)  (Equation 2.14)
-            tf_out = tf_bulk - q_dot_b[i] / (2 * m_dot * cp)
-            hp_eft.append(tf_out)
-            delta_tb.append(delta_tb_i)
+            delta_tb_arr[i - 1] = (q_dot_b_dt[0:i] / h / two_pi_k).dot(g_values)
 
-        return hp_eft, delta_tb
+        q_b = q_dot_b[1:]
+        # Borehole wall temperature; superposition onto the (possibly time-varying) undisturbed temperature
+        tb = tg + delta_tb_arr
+        # Bulk (mean) fluid temperature, Tf = Tb + q_i * R_b^* (Equation 2.13)
+        tf_bulk = tb + q_b / h * rb
+        # T_out = T_f - Q / (2 * m_dot cp)  (Equation 2.14)
+        tf_out = tf_bulk - q_b / (2 * m_dot * cp)
+
+        self.tg_series = tg
+        self.tb_series = tb
+        self.tf_mean_series = tf_bulk
+
+        return tf_out.tolist(), delta_tb_arr.tolist()
 
     def compute_g_functions(self, h_min: float, h_max: float):
         # Compute g-functions for a bracketed solution, based on min and max height
@@ -187,6 +195,12 @@ class GHE:
         # Combine the short and long-term g-functions. The long term g-function
         # is interpolated for specific B/H and rb/H values.
         g, _ = self.grab_g_function(b_over_h)
+
+        if method == TimestepType.HYBRID and self.bhe.soil.has_hourly_ugt:
+            raise ValueError(
+                "An hourly undisturbed ground temperature requires the hourly simulation method; "
+                "the hybrid time step method assumes a constant undisturbed ground temperature."
+            )
 
         if method == TimestepType.HYBRID:
             q_dot = self.hybrid_load.load[2:] * 1000.0  # convert to Watts
