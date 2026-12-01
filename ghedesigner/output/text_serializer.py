@@ -99,7 +99,17 @@ class TextSerializer:
         # --- Borehole Information ---
         out += "Borehole Information: \n"
         # pipe geometry
-        if isinstance(ghe.bhe.pipe.r_out, float):
+        if ghe.is_helical:
+            out += d_row(width, "Heat Exchanger Type:", "Helical coil", f_str, n_tabs=1)
+            out += d_row(
+                width,
+                "G-Function Source:",
+                "External single-coil g-function + field interaction",
+                f_str,
+                n_tabs=1,
+            )
+            out += d_row(width, "G-Function Reference Length, m:", ghe.bhe.g_curve.length_m, f_3f, n_tabs=1)
+        elif isinstance(ghe.bhe.pipe.r_out, float):
             out += d_row(width, "Pipe Outer Diameter, mm:", ghe.bhe.pipe.r_out * 2e3, f_2f, n_tabs=1)
             out += d_row(width, "Pipe Inner Diameter, mm:", ghe.bhe.pipe.r_in * 2e3, f_2f, n_tabs=1)
         else:
@@ -108,22 +118,26 @@ class TextSerializer:
             out += d_row(width, "Inner Pipe Outer Diameter, mm:", ghe.bhe.pipe.r_in[1] * 2e3, f_2f, n_tabs=1)
             out += d_row(width, "Inner Pipe Inner Diameter, mm:", ghe.bhe.pipe.r_in[0] * 2e3, f_2f, n_tabs=1)
 
-        out += d_row(width, "Pipe Roughness, m:", ghe.bhe.pipe.roughness, f_sci, n_tabs=1)
-        if isinstance(ghe.bhe.pipe.k, float):
-            out += d_row(width, "Pipe Thermal Conductivity, W/m-K:", ghe.bhe.pipe.k, f_3f, n_tabs=1)
-        else:
-            out += d_row(width, "Inner Pipe Thermal Conductivity, W/m-K:", ghe.bhe.pipe.k[0], f_3f, n_tabs=1)
-            out += d_row(width, "Outer Pipe Thermal Conductivity, W/m-K:", ghe.bhe.pipe.k[1], f_3f, n_tabs=1)
-        out += d_row(width, "Pipe Volumetric Heat Capacity, kJ/m3-K:", ghe.bhe.pipe.rho_cp / 1000, f_2f, n_tabs=1)
-        out += d_row(width, "Shank Spacing, mm:", ghe.bhe.pipe.s * 1e3, f_2f, n_tabs=1)
+        if not ghe.is_helical:
+            out += d_row(width, "Pipe Roughness, m:", ghe.bhe.pipe.roughness, f_sci, n_tabs=1)
+            if isinstance(ghe.bhe.pipe.k, float):
+                out += d_row(width, "Pipe Thermal Conductivity, W/m-K:", ghe.bhe.pipe.k, f_3f, n_tabs=1)
+            else:
+                out += d_row(width, "Inner Pipe Thermal Conductivity, W/m-K:", ghe.bhe.pipe.k[0], f_3f, n_tabs=1)
+                out += d_row(width, "Outer Pipe Thermal Conductivity, W/m-K:", ghe.bhe.pipe.k[1], f_3f, n_tabs=1)
+            out += d_row(width, "Pipe Volumetric Heat Capacity, kJ/m3-K:", ghe.bhe.pipe.rho_cp / 1000, f_2f, n_tabs=1)
+            out += d_row(width, "Shank Spacing, mm:", ghe.bhe.pipe.s * 1e3, f_2f, n_tabs=1)
         out += d_row(width, "Grout Thermal Conductivity, W/(m-K):", ghe.bhe.grout.k, f_3f, n_tabs=1)
         out += d_row(width, "Grout Volumetric Heat Capacity, kJ/m3-K:", ghe.bhe.grout.rho_cp / 1000, f_2f, n_tabs=1)
 
         # Reynolds & effective resistance
-        if isinstance(ghe.bhe.pipe.r_out, float):
+        if ghe.is_helical:
+            pass
+        elif isinstance(ghe.bhe.pipe.r_out, float):
             reynolds = GHEDesignerBoreholeBase.compute_reynolds(
                 ghe.bhe.m_flow_borehole, ghe.bhe.pipe.r_in, ghe.bhe.fluid
             )
+            out += d_row(width, "Reynold's Number:", reynolds, f_int, n_tabs=1)
         else:
             reynolds = CoaxialPipe.compute_reynolds_concentric(
                 ghe.bhe.m_flow_borehole,
@@ -131,7 +145,7 @@ class TextSerializer:
                 ghe.bhe.r_out_in,
                 ghe.bhe.fluid,
             )
-        out += d_row(width, "Reynold's Number:", reynolds, f_int, n_tabs=1)
+            out += d_row(width, "Reynold's Number:", reynolds, f_int, n_tabs=1)
         out += d_row(
             width,
             "Effective Borehole Resistance, K/(W/m):",
@@ -144,7 +158,11 @@ class TextSerializer:
         out += "Soil Properties: \n"
         out += d_row(width, "Thermal Conductivity, W/m-K:", ghe.bhe.soil.k, f_3f, n_tabs=1)
         out += d_row(width, "Volumetric Heat Capacity, kJ/m3-K:", ghe.bhe.soil.rho_cp / 1000, f_2f, n_tabs=1)
-        out += d_row(width, "Undisturbed Ground Temperature, C:", ghe.bhe.soil.ugt, f_2f, n_tabs=1)
+        if ghe.bhe.soil.has_hourly_ugt:
+            out += d_row(width, "Undisturbed Ground Temperature, C (annual mean):", ghe.bhe.soil.ugt, f_2f, n_tabs=1)
+            out += d_row(width, "Undisturbed Ground Temperature Profile:", "Hourly, repeated", f_str, n_tabs=1)
+        else:
+            out += d_row(width, "Undisturbed Ground Temperature, C:", ghe.bhe.soil.ugt, f_2f, n_tabs=1)
 
         out += "Fluid Properties\n"
         out += d_row(width, "Volumetric Heat Capacity, kJ/m3-K:", ghe.bhe.fluid.rho_cp / 1000, f_2f, n_tabs=1)

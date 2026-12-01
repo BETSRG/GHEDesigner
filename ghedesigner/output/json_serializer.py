@@ -36,7 +36,13 @@ class JsonSerializer:
             data.append(row)
 
         # pipe geometry + reynolds
-        if isinstance(ghe.bhe.pipe.r_out, float):
+        reynolds: float | str
+        pipe_geometry: dict[str, Any]
+        if ghe.is_helical:
+            # helical coil thermal behavior comes from R_b* and an external g-function; no pipe flow model
+            pipe_geometry = {"arrangement": "helical coil"}
+            reynolds = "N/A"
+        elif isinstance(ghe.bhe.pipe.r_out, float):
             pipe_geometry = {
                 "pipe_outer_diameter": unit(ghe.bhe.pipe.r_out * 2.0, "m"),
                 "pipe_inner_diameter": unit(ghe.bhe.pipe.r_in * 2.0, "m"),
@@ -105,6 +111,16 @@ class JsonSerializer:
             },
             "simulation_results": {},
         }
+
+        if ghe.bhe.soil.has_hourly_ugt:
+            obj["ghe_system"]["soil_undisturbed_ground_temp_profile"] = (
+                "hourly, 8760 values repeated annually; soil_undisturbed_ground_temp is the annual mean"
+            )
+        if ghe.is_helical:
+            obj["ghe_system"]["g_function_source"] = (
+                "external single helical coil g-function with pygfunction field interaction correction"
+            )
+            obj["ghe_system"]["g_function_reference_length"] = unit(ghe.bhe.g_curve.length_m, "m")
 
         # Optional convection coefficient
         if hasattr(ghe.bhe, "h_f"):

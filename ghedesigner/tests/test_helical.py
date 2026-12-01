@@ -1,4 +1,7 @@
+import json
+
 import numpy as np
+import pandas as pd
 import pytest
 
 from ghedesigner.constants import HOURS_IN_YEAR, SEC_IN_HR, TWO_PI
@@ -19,6 +22,7 @@ from ghedesigner.ghe.helical_g_curve import HelicalGCurve
 from ghedesigner.ghe.manager import GroundHeatExchanger
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
+from ghedesigner.output.manager import OutputManager
 from ghedesigner.tests.test_base_case import GHEBaseTest
 
 HELIX_LENGTH = 7.62  # 25 ft
@@ -307,3 +311,28 @@ class TestHelicalManager(GHEBaseTest):
         self.assertGreater(selected, 0)
         search.calculate_excess(domain[selected - 1], HELIX_LENGTH)
         self.assertGreater(search.searchTracker[-1][1], 0.0)
+
+    def test_fixed_simulation_output_files(self):
+        ghe_dict = dict(self.base_ghe)
+        ghe_dict["fixed_borefield"] = {
+            "arrangement": "manual",
+            "active_borehole_length_m": HELIX_LENGTH,
+            "borehole_coordinates_m": [{"x": 0.0, "y": 0.0}],
+        }
+        ghe, sim_time = self.make_manager().simulate_fixed_borefield(12, ghe_dict)
+        out = self.out_dir / "fixed_outputs"
+        OutputManager("helical", "fixed", "", "", object_name="HELIX").write_simulation_output_files(out, ghe, sim_time)
+
+        frame = pd.read_csv(out / "TimeDependentValues.csv")
+        self.assertEqual(len(frame), HOURS_IN_YEAR)
+        np.testing.assert_allclose(frame["HELIX: Undisturbed Ground Temperature [C]"], sinusoidal_ugt(), atol=1e-9)
+        np.testing.assert_allclose(frame["HELIX: Borehole Wall Temperature [C]"], ghe.tb_series, atol=1e-9)
+        np.testing.assert_allclose(frame["HELIX: Exiting Fluid Temperature [C]"], ghe.hp_eft, atol=1e-9)
+
+        summary = json.loads((out / "SimulationSummary.json").read_text())
+        ghe_system = summary["ghe_system"]
+        self.assertEqual(ghe_system["number_of_boreholes"], 1)
+        self.assertAlmostEqual(ghe_system["effective_borehole_resistance"]["value"], RB_STAR)
+        self.assertEqual(summary["simulation_parameters"]["simulation_load_method"], "HOURLY")
+        self.assertIn("hourly", ghe_system["soil_undisturbed_ground_temp_profile"])
+        self.assertIn("External", (out / "SimulationSummary.txt").read_text())

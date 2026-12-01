@@ -49,6 +49,39 @@ def _get_g_function_data(ghe: GHE, object_name: str) -> list[list[Any]]:
     return [header] + [[x, y, z] for x, y, z in zip(gf_adj.x, gf_adj.y, gf_bhw.y)]
 
 
+def _get_hourly_time_dependent_data(ghe: GHE, object_name: str) -> list[list[Any]]:
+    """One row per simulated hour, with absolute ground, wall and fluid temperatures."""
+    denom = ghe.bhe.borehole.H * ghe.nbh
+    loading = ghe.loading if ghe.loading is not None else [0.0] * len(ghe.times)
+    rows: list[list[Any]] = [
+        [
+            csv_columns.ELAPSED_TIME.for_object(csv_columns.SIMULATION),
+            csv_columns.output_column(csv_columns.SIMULATION, "Elapsed Time", "month"),
+            csv_columns.output_column(object_name, "Ground Heat Rejection Rate", "W"),
+            csv_columns.output_column(object_name, "Ground Heat Rejection Rate", "W/m"),
+            csv_columns.output_column(object_name, "Undisturbed Ground Temperature", "C"),
+            csv_columns.output_column(object_name, "Borehole Wall Temperature", "C"),
+            csv_columns.output_column(object_name, "Mean Fluid Temperature", "C"),
+            csv_columns.EXITING_FLUID_TEMPERATURE.for_object(object_name),
+        ]
+    ]
+    for i, t in enumerate(ghe.times):
+        q = float(loading[i])
+        rows.append(
+            [
+                t,
+                hours_to_month(t),
+                q,
+                q / denom,
+                ghe.tg_series[i],
+                ghe.tb_series[i],
+                ghe.tf_mean_series[i],
+                ghe.hp_eft[i],
+            ]
+        )
+    return rows
+
+
 def _get_loading_data(ghe: GHE, object_name: str) -> list[list[Any]]:
     times = ghe.times
     d_tb = ghe.dTb
@@ -214,7 +247,10 @@ class OutputManager:
 
         # CSVs
         with open(output_directory / f"TimeDependentValues{file_suffix}.csv", "w", newline="") as f:
-            csv.writer(f).writerows(_get_loading_data(ghe, self.object_name))
+            if self.load_method == TimestepType.HOURLY:
+                csv.writer(f).writerows(_get_hourly_time_dependent_data(ghe, self.object_name))
+            else:
+                csv.writer(f).writerows(_get_loading_data(ghe, self.object_name))
 
         with open(output_directory / f"BoreFieldData{file_suffix}.csv", "w", newline="") as f:
             csv.writer(f).writerows(_get_borehole_location_data(ghe, self.object_name))
