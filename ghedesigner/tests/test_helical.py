@@ -16,6 +16,7 @@ from ghedesigner.ghe.gfunction import (
 )
 from ghedesigner.ghe.ground_heat_exchangers import GHE
 from ghedesigner.ghe.helical_g_curve import HelicalGCurve
+from ghedesigner.ghe.manager import GroundHeatExchanger
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 from ghedesigner.tests.test_base_case import GHEBaseTest
@@ -246,8 +247,6 @@ class TestHelicalManager(GHEBaseTest):
         }
 
     def make_manager(self):
-        from ghedesigner.ghe.manager import GroundHeatExchanger
-
         return GroundHeatExchanger.init_from_dictionary(dict(self.base_ghe), self.fluid_inputs, self.soil_inputs)
 
     def test_fixed_single_coil_simulation(self):
