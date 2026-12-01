@@ -1,4 +1,6 @@
 from math import log
+from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pygfunction as gt
@@ -8,6 +10,13 @@ from pygfunction.gfunction import gFunction
 from scipy.interpolate import interp1d, lagrange
 
 from ghedesigner.enums import BHType
+from ghedesigner.ghe.helical_g_curve import HelicalGCurve
+from ghedesigner.utilities import eskilson_log_times, read_csv_column
+
+# Shortest ln(t/ts) at which the helical field interaction correction is evaluated (Eskilson's shortest time).
+HELICAL_MIN_INTERACTION_LOG_TIME = -8.5
+# Longest ln(t/ts) at which it is evaluated; well past any practical simulation length, the interaction is held there.
+HELICAL_MAX_INTERACTION_LOG_TIME = 8.0
 
 pyg_bh_type_map = {
     BHType.SINGLEUTUBE.name: PygBHType.SINGLE_UTUBE.name,
@@ -85,6 +94,90 @@ def calculate_g_function(
     return g_func_vals
 
 
+def load_helical_g_curve(
+    file_path: str | Path,
+    length_m: float,
+    soil_alpha: float,
+    g_column: str | int,
+    log_time_column: str | int | None = None,
+    time_seconds_column: str | int | None = None,
+) -> HelicalGCurve:
+    """
+    Read an externally computed (e.g. COMSOL) single helical coil g-function from a CSV file.
+
+    The time axis is either dimensionless ln(t/ts) (``log_time_column``) or elapsed time in seconds
+    (``time_seconds_column``), which is converted using ts = H^2 / (9 alpha) for the coil length ``length_m``.
+    """
+    if (log_time_column is None) == (time_seconds_column is None):
+        raise ValueError("Exactly one of a log-time column or a time-in-seconds column must be given")
+    g_values = np.asarray(read_csv_column(file_path, g_column), dtype=float)
+    if log_time_column is not None:
+        log_time = np.asarray(read_csv_column(file_path, log_time_column), dtype=float)
+    else:
+        seconds = np.asarray(read_csv_column(file_path, cast(str | int, time_seconds_column)), dtype=float)
+        if np.any(seconds <= 0.0):
+            raise ValueError("Helical g-function times must be positive")
+        ts = length_m**2 / (9.0 * soil_alpha)
+        log_time = np.log(seconds / ts)
+    return HelicalGCurve(log_time=log_time, g=g_values, length_m=length_m)
+
+
+def calc_helical_field_g_function(
+    curve: HelicalGCurve,
+    coordinates: list,
+    depth: float,
+    r_b: float,
+    alpha: float,
+    min_interaction_log_time: float = HELICAL_MIN_INTERACTION_LOG_TIME,
+) -> np.ndarray:
+    """
+    Field g-function for helical coils from a single-coil g-function plus a borehole-interaction correction:
+
+        g_field = g_single_coil + (g_vertical_field - g_vertical_single)
+
+    The external curve supplies the near-field helix response; pygfunction (uniform borehole wall temperature) on
+    equivalent vertical boreholes of the same length, burial depth and radius supplies only the thermal interaction
+    between coils. For a single coil the correction is exactly zero.
+
+    pygfunction is numerically fragile for short boreholes on arbitrary dense time grids, so the interaction is
+    evaluated on Eskilson's log-times (extended in 0.5 steps toward the end of the external curve, up to
+    ``HELICAL_MAX_INTERACTION_LOG_TIME``) and linearly interpolated in ln(t/ts) onto the external curve's times. It
+    is zero before ``min_interaction_log_time`` (coils do not interact that early) and held constant past the end of
+    the evaluation grid (the interaction has plateaued by then).
+    """
+    g_single = curve.g.copy()
+    if len(coordinates) <= 1:
+        return g_single
+
+    h = curve.length_m
+    ts = h**2 / (9.0 * alpha)
+    grid = np.asarray([x for x in eskilson_log_times() if x >= min_interaction_log_time], dtype=float)
+    grid_end = min(max(float(curve.log_time[-1]), float(grid[-1])), HELICAL_MAX_INTERACTION_LOG_TIME)
+    extension = np.arange(np.floor(grid[-1] * 2.0) / 2.0 + 0.5, grid_end + 0.5, 0.5)
+    grid = np.concatenate([grid, extension])
+    time_values = np.exp(grid) * ts
+    options = {
+        "nSegments": 8,
+        "segment_ratios": gt.utilities.segment_ratios(nSegments=8, end_length_ratio=0.02),
+        "disp": False,
+    }
+
+    def ubwt_g(points: list) -> np.ndarray:
+        boreholes = [Borehole(h, depth, r_b, x, y) for x, y in points]
+        g_func = gFunction(boreholes, alpha, time=time_values, boundary_condition="UBWT", options=options)
+        return np.asarray(g_func.gFunc, dtype=float)
+
+    interaction = ubwt_g(list(coordinates)) - ubwt_g([coordinates[0]])
+    negative_tolerance = 1.0e-6
+    if not np.all(np.isfinite(interaction)) or np.min(interaction) < -negative_tolerance:
+        raise ValueError("Failed to compute a valid borehole interaction correction for the helical field")
+    interaction = np.maximum(interaction, 0.0)
+    # anchor zero interaction at the start of the grid
+    interaction[0] = 0.0
+    correction = np.interp(curve.log_time, grid, interaction, left=0.0, right=float(interaction[-1]))
+    return g_single + correction
+
+
 def calc_g_func_for_multiple_lengths(
     b: float,
     h_values: list,
@@ -99,6 +192,22 @@ def calc_g_func_for_multiple_lengths(
     grout,
     soil,
 ):
+    if bhe_type == BHType.HELICAL:
+        # Helical coils use the external single-coil g-function (with field interaction) at their fixed length,
+        # on the external curve's own time points.
+        curve = cast(HelicalGCurve, pipe.helical_g)
+        for h in h_values:
+            curve.check_length(h)
+        g_field = calc_helical_field_g_function(curve, coordinates, depth, r_b, soil.alpha)
+        return GFunction(
+            b=b,
+            d=depth,
+            r_b_values={curve.length_m: r_b},
+            g_lts={curve.length_m: g_field.tolist()},
+            log_time=curve.log_time.tolist(),
+            bore_locations=coordinates,
+        )
+
     r_b_values = dict.fromkeys(h_values, r_b)
     g_lts_values = {}
 

@@ -6,7 +6,14 @@ from ghedesigner.enums import BHType, TimestepType
 from ghedesigner.ghe.boreholes.core import Borehole
 from ghedesigner.ghe.boreholes.factory import get_bhe_object
 from ghedesigner.ghe.boreholes.helical_borehole import HelicalCoil
-from ghedesigner.ghe.gfunction import GFunction
+from ghedesigner.ghe.coordinates import rectangle
+from ghedesigner.ghe.gfunction import (
+    HELICAL_MIN_INTERACTION_LOG_TIME,
+    GFunction,
+    calc_g_func_for_multiple_lengths,
+    calc_helical_field_g_function,
+    load_helical_g_curve,
+)
 from ghedesigner.ghe.ground_heat_exchangers import GHE
 from ghedesigner.ghe.helical_g_curve import HelicalGCurve
 from ghedesigner.ghe.pipe import Pipe
@@ -133,3 +140,63 @@ class TestHelicalCoil(GHEBaseTest):
             HelicalGCurve(log_time=np.array([0.0, -1.0]), g=np.array([1.0, 2.0]), length_m=HELIX_LENGTH)
         with pytest.raises(ValueError, match="computed for a"):
             self.curve.check_length(10.0)
+
+
+class TestHelicalGFunction(GHEBaseTest):
+    def setUp(self):
+        self.curve = synthetic_g_curve()
+        self.alpha = 1.8 / 2.2e6
+        self.ts = HELIX_LENGTH**2 / (9.0 * self.alpha)
+
+    def test_load_curve_from_log_time_or_seconds(self):
+        out_dir = self.test_outputs_directory / "helical_curve"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        csv_path = out_dir / "comsol_g.csv"
+        seconds = np.exp(self.curve.log_time) * self.ts
+        rows = ["ln_t_ts,time_s,g"] + [
+            f"{float(lt)!r},{float(s)!r},{float(g)!r}" for lt, s, g in zip(self.curve.log_time, seconds, self.curve.g)
+        ]
+        csv_path.write_text("\n".join(rows) + "\n")
+
+        by_log_time = load_helical_g_curve(csv_path, HELIX_LENGTH, self.alpha, g_column="g", log_time_column="ln_t_ts")
+        by_seconds = load_helical_g_curve(csv_path, HELIX_LENGTH, self.alpha, g_column=2, time_seconds_column="time_s")
+        np.testing.assert_allclose(by_log_time.log_time, self.curve.log_time)
+        np.testing.assert_allclose(by_seconds.log_time, self.curve.log_time, atol=1e-10)
+        np.testing.assert_allclose(by_seconds.g, self.curve.g)
+        self.assertEqual(by_seconds.length_m, HELIX_LENGTH)
+
+        with pytest.raises(ValueError, match="Exactly one of"):
+            load_helical_g_curve(csv_path, HELIX_LENGTH, self.alpha, g_column="g")
+
+    def test_single_coil_field_is_the_external_curve(self):
+        g = calc_helical_field_g_function(self.curve, [(0.0, 0.0)], 0.5, 0.15, self.alpha)
+        np.testing.assert_array_equal(g, self.curve.g)
+
+    def test_field_adds_non_negative_interaction(self):
+        g = calc_helical_field_g_function(self.curve, rectangle(2, 2, 3.0, 3.0), 0.5, 0.15, self.alpha)
+        correction = g - self.curve.g
+        self.assertTrue(np.all(np.isfinite(g)))
+        self.assertTrue(np.all(correction >= 0.0))
+        # no interaction at short times, substantial interaction at long times
+        np.testing.assert_array_equal(correction[self.curve.log_time < HELICAL_MIN_INTERACTION_LOG_TIME], 0.0)
+        self.assertLess(correction[np.searchsorted(self.curve.log_time, -5.0)], 1e-3)
+        self.assertGreater(correction[-1], 0.5)
+        # the interaction grows with time
+        long_time = self.curve.log_time > 0.0
+        self.assertTrue(np.all(np.diff(correction[long_time]) >= -1e-9))
+
+    def test_multiple_length_dispatch_for_helical(self):
+        pipe = Pipe.init_helical(RB_STAR, self.curve)
+        soil = Soil(1.8, 2.2e6, 12.0)
+        coordinates = rectangle(1, 3, 4.0, 4.0)
+        g_function = calc_g_func_for_multiple_lengths(
+            4.0, [HELIX_LENGTH], 0.15, 0.5, 0.1, BHType.HELICAL, [-1.0, 0.0], coordinates, None, pipe, None, soil
+        )
+        self.assertEqual(list(g_function.g_lts), [HELIX_LENGTH])
+        np.testing.assert_allclose(g_function.log_time, self.curve.log_time)
+        self.assertEqual(g_function.bore_locations, coordinates)
+
+        with pytest.raises(ValueError, match="computed for a"):
+            calc_g_func_for_multiple_lengths(
+                4.0, [10.0], 0.15, 0.5, 0.1, BHType.HELICAL, [-1.0], coordinates, None, pipe, None, soil
+            )
