@@ -8,7 +8,6 @@ from jsonschema.exceptions import ValidationError
 from ghedesigner.constants import INPUT_VERSION, MONTHS_IN_YEAR, VERSION
 from ghedesigner.district_parametric_study import SystemParametricStudySupervisor
 from ghedesigner.district_system import GHEHPSystem
-from ghedesigner.enums import TimestepType
 from ghedesigner.ghe.manager import GroundHeatExchanger
 from ghedesigner.heat_pump_fixed_cop import HeatPumpFixedCOP
 from ghedesigner.output.manager import OutputManager
@@ -89,7 +88,16 @@ def run(input_file_path: Path, output_directory: Path) -> int:
                 full_inputs["fluid"],
                 soil_inputs=full_inputs["soil"],
             )
-            if "fixed_borefield" in ghe_dict:
+            if "fixed_borefield" in ghe_dict and "loads" in ghe_dict:
+                # fixed borefield with loads: simulate it hourly, no sizing
+                ghe_dict["name"] = ghe_name
+                end_month = full_inputs["simulation_control"]["sizing_years"] * MONTHS_IN_YEAR
+                simulated_ghe, sim_time = ghe.simulate_fixed_borefield(end_month, ghe_dict)
+                results = OutputManager(
+                    "GHEDesigner Run from CLI", "Fixed Borefield Simulation", "", "", object_name=ghe_name
+                )
+                results.write_simulation_output_files(output_directory, simulated_ghe, sim_time)
+            elif "fixed_borefield" in ghe_dict:
                 log_time, g_values, g_bhw_values = ghe.get_g_function(ghe_dict)
                 results = OutputManager("GHEDesigner Run from CLI", "Just Calculate G", "", "", object_name=ghe_name)
                 results.just_write_g_function(output_directory, log_time, g_values, g_bhw_values, ghe_name)
@@ -101,7 +109,7 @@ def run(input_file_path: Path, output_directory: Path) -> int:
                 results = OutputManager(
                     "GHEDesigner Run from CLI", "Notes", "Author", "Iteration Name", object_name=ghe_name
                 )
-                results.set_design_data(search, search_time, load_method=TimestepType.HYBRID)
+                results.set_design_data(search, search_time, load_method=ghe.simulation_method)
                 results.write_all_output_files(output_directory=output_directory, file_suffix="")
     elif len(ghe_names) == 1 and len(building_names) == 1 and not has_network:
         # we have a GHE and a building, grab both
@@ -115,16 +123,19 @@ def run(input_file_path: Path, output_directory: Path) -> int:
         single_building_data = full_inputs["buildings"][building_names[0]]
         heat_pump = HeatPumpFixedCOP(building_names[0], single_building_data)
         ghe_loads = heat_pump.get_ground_loads()
+        end_month = full_inputs["simulation_control"]["sizing_years"] * MONTHS_IN_YEAR
         if "fixed_borefield" in ghe_dict:
-            log_time, g_values, g_bhw_values = ghe.get_g_function(ghe_dict)
-            print(g_values, g_bhw_values)
+            simulated_ghe, sim_time = ghe.simulate_fixed_borefield(end_month, ghe_dict, loads_override=ghe_loads)
+            results = OutputManager(
+                "GHEDesigner Run from CLI", "Fixed Borefield Simulation", "", "", object_name=ghe_names[0]
+            )
+            results.write_simulation_output_files(output_directory, simulated_ghe, sim_time)
         else:
-            end_month = full_inputs["simulation_control"]["sizing_years"] * MONTHS_IN_YEAR
             search, search_time, _ = ghe.design_and_size_ghe(end_month, loads_override=ghe_loads, ghe_dict=ghe_dict)
             results = OutputManager(
                 "GHEDesigner Run from CLI", "Notes", "Author", "Iteration Name", object_name=ghe_names[0]
             )
-            results.set_design_data(search, search_time, load_method=TimestepType.HYBRID)
+            results.set_design_data(search, search_time, load_method=ghe.simulation_method)
             results.write_all_output_files(output_directory=output_directory, file_suffix="")
     elif has_network and not parametric_study:
         system = GHEHPSystem(input_file_path)

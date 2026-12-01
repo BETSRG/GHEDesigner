@@ -883,6 +883,11 @@ class GHX(BaseSimComp):
             },
             soil_inputs=soil_data,
         )
+        if self.ghe_manager.is_helical or self.ghe_manager.soil.has_hourly_ugt:
+            raise NotImplementedError(
+                f"GHE '{ghe_id}': helical coils and hourly undisturbed ground temperatures are not yet supported in "
+                "district network simulations."
+            )
         self.ghe_manager.ghe_setup(ghe_data)
         self.ghe_manager.continue_if_design_unmet = True
 

@@ -200,3 +200,111 @@ class TestHelicalGFunction(GHEBaseTest):
             calc_g_func_for_multiple_lengths(
                 4.0, [10.0], 0.15, 0.5, 0.1, BHType.HELICAL, [-1.0], coordinates, None, pipe, None, soil
             )
+
+
+class TestHelicalManager(GHEBaseTest):
+    """End-to-end helical workflows through GroundHeatExchanger (input-dictionary driven)."""
+
+    def setUp(self):
+        self.out_dir = self.test_outputs_directory / "helical_manager"
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        curve = synthetic_g_curve()
+        g_path = self.out_dir / "comsol_g.csv"
+        g_path.write_text(
+            "ln_t_ts,g\n" + "".join(f"{float(lt)!r},{float(g)!r}\n" for lt, g in zip(curve.log_time, curve.g))
+        )
+        ugt_path = self.out_dir / "ugt.csv"
+        ugt_path.write_text("T_ug [C]\n" + "".join(f"{float(t)!r}\n" for t in sinusoidal_ugt()))
+        hours = np.arange(HOURS_IN_YEAR)
+        self.loads = (1500.0 * np.cos(2.0 * np.pi * hours / HOURS_IN_YEAR) + 300.0).tolist()
+        self.soil_inputs = {
+            "thermal_conductivity_w_per_m_k": 1.8,
+            "volumetric_heat_capacity_j_per_m3_k": 2.2e6,
+            "hourly_undisturbed_ground_temperature": {"file_path": str(ugt_path), "column_name": "T_ug [C]"},
+        }
+        self.fluid_inputs = {
+            "fluid_type": "water",
+            "concentration_percent": 0.0,
+            "property_evaluation_temperature_c": 15,
+        }
+        self.base_ghe = {
+            "name": "helix",
+            "design_volumetric_flow_rate_per_borehole_l_per_s": 0.15,
+            "grout": {"thermal_conductivity_w_per_m_k": 1.0, "volumetric_heat_capacity_j_per_m3_k": 3901000.0},
+            "borehole": {"top_depth_below_grade_m": 0.5, "diameter_m": 0.3},
+            "pipe": {
+                "arrangement": "helical",
+                "effective_borehole_thermal_resistance_m_k_per_w": RB_STAR,
+                "g_function": {
+                    "file_path": str(g_path),
+                    "coil_active_length_m": HELIX_LENGTH,
+                    "log_time_column": "ln_t_ts",
+                    "g_column": "g",
+                },
+            },
+            "loads": {"heat_transfer_rate_values_w": self.loads},
+        }
+
+    def make_manager(self):
+        from ghedesigner.ghe.manager import GroundHeatExchanger
+
+        return GroundHeatExchanger.init_from_dictionary(dict(self.base_ghe), self.fluid_inputs, self.soil_inputs)
+
+    def test_fixed_single_coil_simulation(self):
+        ghe_dict = dict(self.base_ghe)
+        ghe_dict["fixed_borefield"] = {
+            "arrangement": "manual",
+            "active_borehole_length_m": HELIX_LENGTH,
+            "borehole_coordinates_m": [{"x": 0.0, "y": 0.0}],
+        }
+        manager = self.make_manager()
+        self.assertEqual(manager.simulation_method, TimestepType.HOURLY)
+        ghe, _ = manager.simulate_fixed_borefield(24, ghe_dict)
+        self.assertEqual(ghe.nbh, 1)
+        self.assertEqual(len(ghe.hp_eft), 2 * HOURS_IN_YEAR)
+        # the hourly ground temperature repeats in the second year
+        np.testing.assert_allclose(ghe.tg_series[:HOURS_IN_YEAR], ghe.tg_series[HOURS_IN_YEAR:])
+        np.testing.assert_allclose(ghe.tg_series[:HOURS_IN_YEAR], sinusoidal_ugt(), atol=1e-12)
+        self.assertTrue(np.all(np.isfinite(ghe.hp_eft)))
+
+    def test_fixed_length_mismatch_is_rejected(self):
+        ghe_dict = dict(self.base_ghe)
+        ghe_dict["fixed_borefield"] = {
+            "arrangement": "manual",
+            "active_borehole_length_m": 10.0,
+            "borehole_coordinates_m": [{"x": 0.0, "y": 0.0}],
+        }
+        with pytest.raises(ValueError, match="computed for a"):
+            self.make_manager().simulate_fixed_borefield(12, ghe_dict)
+
+    def test_sizes_number_of_coils_at_fixed_length(self):
+        ghe_dict = dict(self.base_ghe)
+        ghe_dict["borefield_layout_constraints"] = {
+            "method": "rectangle",
+            "length_m": 30.0,
+            "width_m": 12.0,
+            "minimum_borehole_spacing_m": 2.0,
+            "maximum_borehole_spacing_m": 4.0,
+        }
+        min_eft, max_eft = 0.0, 32.0
+        ghe_dict["design"] = {
+            "continue_if_design_unmet": True,
+            "minimum_entering_fluid_temperature_c": min_eft,
+            "maximum_entering_fluid_temperature_c": max_eft,
+            "minimum_active_borehole_length_m": HELIX_LENGTH,
+            "maximum_active_borehole_length_m": HELIX_LENGTH,
+        }
+        manager = self.make_manager()
+        search, _, ghe = manager.design_and_size_ghe(24, ghe_dict=ghe_dict)
+
+        self.assertAlmostEqual(ghe.bhe.borehole.H, HELIX_LENGTH)
+        self.assertGreater(ghe.nbh, 1)
+        self.assertLessEqual(max(ghe.hp_eft), max_eft + 1e-6)
+        self.assertGreaterEqual(min(ghe.hp_eft), min_eft - 1e-6)
+
+        # the next smaller field in the search domain must fail the EFT limits
+        domain = search.coordinates_domain
+        selected = domain.index(search.selected_coordinates)
+        self.assertGreater(selected, 0)
+        search.calculate_excess(domain[selected - 1], HELIX_LENGTH)
+        self.assertGreater(search.searchTracker[-1][1], 0.0)

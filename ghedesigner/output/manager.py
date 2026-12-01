@@ -176,9 +176,27 @@ class OutputManager:
         if self.design is None or self.design.ghe is None:
             raise ValueError("Design data has not been set")
 
-        ghe = self.design.ghe
-        tracker = self.design.searchTracker
+        self._write_full_output_files(output_directory, self.design.ghe, self.design.searchTracker, file_suffix)
 
+    def write_simulation_output_files(
+        self,
+        output_directory: Path,
+        ghe: GHE,
+        time: float,
+        file_suffix: str = "",
+    ) -> None:
+        """Write .txt, .csv and .json outputs for a simulation of a fixed (pre-designed) borefield."""
+        self.time = time
+        self.load_method = TimestepType.HOURLY
+        self._write_full_output_files(output_directory, ghe, [], file_suffix)
+
+    def _write_full_output_files(
+        self,
+        output_directory: Path,
+        ghe: GHE,
+        tracker: list,
+        file_suffix: str = "",
+    ) -> None:
         output_directory.mkdir(parents=True, exist_ok=True)
 
         # Text summary

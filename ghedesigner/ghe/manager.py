@@ -18,12 +18,22 @@ from ghedesigner.ghe.design.bizoned import DesignBiZoned, GeometricConstraintsBi
 from ghedesigner.ghe.design.near_square import DesignNearSquare, GeometricConstraintsNearSquare
 from ghedesigner.ghe.design.rectangle import DesignRectangle, GeometricConstraintsRectangle
 from ghedesigner.ghe.design.rowwise import DesignRowWise, GeometricConstraintsRowWise
-from ghedesigner.ghe.gfunction import calc_g_func_for_multiple_lengths, calculate_g_function
+from ghedesigner.ghe.gfunction import (
+    calc_g_func_for_multiple_lengths,
+    calculate_g_function,
+    load_helical_g_curve,
+)
 from ghedesigner.ghe.ground_heat_exchangers import GHE
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.ghe.shape import get_area
 from ghedesigner.media import Fluid, Grout, Soil
-from ghedesigner.utilities import borehole_spacing, combine_sts_lts, eskilson_log_times, get_loads
+from ghedesigner.utilities import (
+    borehole_spacing,
+    combine_sts_lts,
+    eskilson_log_times,
+    get_hourly_undisturbed_ground_temperature,
+    get_loads,
+)
 
 
 class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHEDesigner?
@@ -33,7 +43,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
         grout_rho_cp: float,
         soil_conductivity: float,
         soil_rho_cp: float,
-        soil_undisturbed_temperature: float,
+        soil_undisturbed_temperature: float | None,
         borehole_buried_depth: float,
         borehole_radius: float,
         pipe_arrangement_type: BHType,
@@ -41,11 +51,22 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
         fluid_name: str = "Water",
         fluid_concentration_percent: float = 0.0,
         fluid_temperature: float = 20.0,
+        soil_hourly_undisturbed_temperature: list[float] | None = None,
     ) -> None:
         self.fluid = Fluid(fluid_name, fluid_temperature, fluid_concentration_percent)
         self.grout = Grout(grout_conductivity, grout_rho_cp)
-        self.soil = Soil(soil_conductivity, soil_rho_cp, soil_undisturbed_temperature)
-        if pipe_arrangement_type == BHType.SINGLEUTUBE:
+        self.soil = Soil(
+            soil_conductivity,
+            soil_rho_cp,
+            soil_undisturbed_temperature,
+            ugt_hourly=soil_hourly_undisturbed_temperature,
+        )
+        if pipe_arrangement_type == BHType.HELICAL:
+            params = ["effective_borehole_resistance", "g_curve"]
+            if not all(x in pipe_parameters for x in params):
+                raise ValueError(f"pipe_arrangement_type of {pipe_arrangement_type!s} requires these inputs: {params}")
+            self.pipe = Pipe.init_helical(**pipe_parameters)
+        elif pipe_arrangement_type == BHType.SINGLEUTUBE:
             params = ["conductivity", "rho_cp", "inner_diameter", "outer_diameter", "shank_spacing", "roughness"]
             if not all(x in pipe_parameters for x in params):
                 raise ValueError(f"pipe_arrangement_type of {pipe_arrangement_type!s} requires these inputs: {params}")
@@ -81,6 +102,9 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
             self.pipe = Pipe.init_coaxial(**pipe_parameters)
         self.pygfunction_borehole = Borehole(100, borehole_buried_depth, borehole_radius, x=0.0, y=0.0)
         self.bhe_type = pipe_arrangement_type
+        if self.is_helical:
+            # helical coil lengths are fixed by the external g-function
+            self.pygfunction_borehole.H = self.helical_length
         self.ghe_geometry_set = False
         self.design_parameters_set = False
         self.flow_parameters_set = False
@@ -108,6 +132,23 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
         self.flow_rate: float = 0.0
         self.is_sizable: bool = False
 
+    @property
+    def is_helical(self) -> bool:
+        return self.bhe_type == BHType.HELICAL
+
+    @property
+    def helical_length(self) -> float:
+        if self.pipe.helical_g is None:
+            raise ValueError("Only helical coils have a fixed g-function length")
+        return self.pipe.helical_g.length_m
+
+    @property
+    def simulation_method(self) -> TimestepType:
+        """Helical coils and time-varying ground temperatures need hourly simulation; otherwise use hybrid."""
+        if self.is_helical or self.soil.has_hourly_ugt:
+            return TimestepType.HOURLY
+        return TimestepType.HYBRID
+
     @classmethod
     def init_from_dictionary(
         cls,
@@ -133,7 +174,12 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
         soil_parameters = soil_inputs
         s_k: float = soil_parameters["thermal_conductivity_w_per_m_k"]
         s_rho_cp: float = soil_parameters["volumetric_heat_capacity_j_per_m3_k"]
-        s_temp: float = soil_parameters["undisturbed_ground_temperature_c"]
+        s_temp: float | None = soil_parameters.get("undisturbed_ground_temperature_c")
+        s_temp_hourly: list[float] | None = None
+        if "hourly_undisturbed_ground_temperature" in soil_parameters:
+            s_temp_hourly = get_hourly_undisturbed_ground_temperature(
+                soil_parameters["hourly_undisturbed_ground_temperature"]
+            )
 
         borehole_parameters: dict = ghe_dict["borehole"]
         buried_depth: float = borehole_parameters["top_depth_below_grade_m"]
@@ -155,11 +201,26 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
 
         pipe_data: dict = ghe_dict["pipe"]
         pipe_type = BHType(pipe_data["arrangement"].replace("_", "").upper())
-        pipe_parameters: dict = {
-            "rho_cp": pipe_data["volumetric_heat_capacity_j_per_m3_k"],
-            "roughness": pipe_data["surface_roughness_m"],
-        }
-        if pipe_type == BHType.COAXIAL:
+        pipe_parameters: dict
+        if pipe_type == BHType.HELICAL:
+            g_spec = pipe_data["g_function"]
+            curve = load_helical_g_curve(
+                g_spec["file_path"],
+                g_spec["coil_active_length_m"],
+                s_k / s_rho_cp,
+                g_column=g_spec["g_column"],
+                log_time_column=g_spec.get("log_time_column"),
+                time_seconds_column=g_spec.get("time_seconds_column"),
+            )
+            pipe_parameters = {
+                "effective_borehole_resistance": pipe_data["effective_borehole_thermal_resistance_m_k_per_w"],
+                "g_curve": curve,
+            }
+        elif pipe_type == BHType.COAXIAL:
+            pipe_parameters = {
+                "rho_cp": pipe_data["volumetric_heat_capacity_j_per_m3_k"],
+                "roughness": pipe_data["surface_roughness_m"],
+            }
             pipe_parameters.update(
                 {
                     "conductivity_inner": pipe_data["inner_pipe_thermal_conductivity_w_per_m_k"],
@@ -171,6 +232,10 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                 }
             )
         else:
+            pipe_parameters = {
+                "rho_cp": pipe_data["volumetric_heat_capacity_j_per_m3_k"],
+                "roughness": pipe_data["surface_roughness_m"],
+            }
             pipe_parameters.update(
                 {
                     "conductivity": pipe_data["thermal_conductivity_w_per_m_k"],
@@ -193,6 +258,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
             fluid_name,
             concentration_percent,
             temperature,
+            soil_hourly_undisturbed_temperature=s_temp_hourly,
         )
         return ghe
 
@@ -325,6 +391,16 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
         self.max_eft = design_parameters["maximum_entering_fluid_temperature_c"]
         self.max_height = design_parameters["maximum_active_borehole_length_m"]
         self.min_height = design_parameters["minimum_active_borehole_length_m"]
+        if self.is_helical:
+            # Helical coils are sized by count only, at the length the external g-function was computed for
+            length = self.helical_length
+            length_tolerance = 1e-6
+            if abs(self.min_height - length) > length_tolerance or abs(self.max_height - length) > length_tolerance:
+                print(
+                    f"Helical coil length is fixed at {length:.4f} m by its g-function; ignoring the design "
+                    f"active length range {self.min_height:.4f}-{self.max_height:.4f} m."
+                )
+            self.min_height = self.max_height = length
         self.max_boreholes = design_parameters.get("maximum_borehole_count")
         end_month = 2
         ghe_loads = []
@@ -348,7 +424,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case GeometricConstraintsNearSquare():
                 design = DesignNearSquare(
@@ -368,7 +444,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case GeometricConstraintsBiZoned():
                 design = DesignBiZoned(
@@ -388,7 +464,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case GeometricConstraintsBiRectangle():
                 design = DesignBiRectangle(
@@ -408,7 +484,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case GeometricConstraintsBiRectangleConstrained():
                 design = DesignBiRectangleConstrained(
@@ -428,7 +504,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case GeometricConstraintsRowWise():
                 design = DesignRowWise(
@@ -448,7 +524,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case _:
                 raise ValueError(f'DesignGeomType "{self.geom_type}" not supported')
@@ -528,6 +604,41 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
             hourly_extraction_ground_loads,
         )
 
+    def simulate_fixed_borefield(
+        self, end_month: int, ghe_dict: dict, loads_override: list[float] | None = None
+    ) -> tuple[GHE, float]:
+        """
+        Simulate a fixed (pre-designed) borefield with known loads, without any sizing.
+
+        :param end_month: last month of the simulation; must be a multiple of 12
+        :param ghe_dict: GHE input dictionary with "fixed_borefield" and, unless loads_override is given, "loads"
+        :param loads_override: optional hourly ground extraction loads (W) to use instead of the GHE's "loads"
+        :return: the simulated GHE object and the run time (s)
+        """
+        if (end_month % MONTHS_IN_YEAR) > 0:
+            raise ValueError(f"end_month must be a multiple of {MONTHS_IN_YEAR}")
+        if loads_override is not None:
+            ghe_loads = loads_override
+        elif "loads" in ghe_dict:
+            ghe_loads = get_loads(ghe_dict["name"], SimCompType.GROUND_HEAT_EXCHANGER.name, ghe_dict["loads"])
+        else:
+            raise ValueError('Simulating a fixed borefield requires "loads" or a load override.')
+
+        start_time = time()
+        self.configure_ghe_flow(ghe_dict)
+        self.configure_geometry(ghe_dict["fixed_borefield"], is_pre_designed=True)
+        if self.is_helical:
+            self.helical_g_curve_check(self.pre_designed_height)
+        self.initialize_pre_designed_ghe(start_month=1, end_month=end_month, hourly_extraction_ground_loads=ghe_loads)
+        ghe = cast(GHE, self.current_ghe)
+        # Fixed borefields are always simulated hourly: there is no sizing loop to keep fast
+        ghe.simulate(TimestepType.HOURLY)
+        return ghe, time() - start_time
+
+    def helical_g_curve_check(self, length: float) -> None:
+        if self.pipe.helical_g is not None:
+            self.pipe.helical_g.check_length(length)
+
     def design_and_size_ghe(
         self, end_month: int, loads_override: list[float] | None = None, ghe_dict: dict | None = None
     ):
@@ -585,7 +696,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case GeometricConstraintsNearSquare():
                 design = DesignNearSquare(
@@ -605,7 +716,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case GeometricConstraintsBiZoned():
                 design = DesignBiZoned(
@@ -625,7 +736,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case GeometricConstraintsBiRectangle():
                 design = DesignBiRectangle(
@@ -645,7 +756,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case GeometricConstraintsBiRectangleConstrained():
                 design = DesignBiRectangleConstrained(
@@ -665,7 +776,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case GeometricConstraintsRowWise():
                 design = DesignRowWise(
@@ -685,7 +796,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
                     self.max_boreholes,
                     self.geometric_constraint,
                     ghe_loads,
-                    method=TimestepType.HYBRID,
+                    method=self.simulation_method,
                 )
             case _:
                 raise ValueError(f'DesignGeomType "{self.geom_type}" not supported')
@@ -694,8 +805,13 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
         search = design.find_design()  # TODO: I wonder if it would simplify things to just return the GHE object
         search_time = time() - start_time
         found_ghe = cast(GHE, search.ghe)
-        found_ghe.compute_g_functions(self.min_height, self.max_height)
-        found_ghe.size(TimestepType.HYBRID, self.max_height, self.min_height, self.max_eft, self.min_eft)
+        if self.is_helical:
+            # helical coil length is fixed; the search only selects the number of coils, so re-simulate the
+            # selected field to leave its results (not the last trial's) on the GHE object
+            found_ghe.simulate(self.simulation_method)
+        else:
+            found_ghe.compute_g_functions(self.min_height, self.max_height)
+            found_ghe.size(self.simulation_method, self.max_height, self.min_height, self.max_eft, self.min_eft)
         self.current_ghe = found_ghe
         self.search = search
         self.design = design
@@ -769,6 +885,26 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
         m_flow_borehole = self.flow_rate * self.fluid.rho / 1000  # L/s per borehole to kg/s
 
         self.pygfunction_borehole.H = self.pre_designed_height
+
+        if self.is_helical:
+            # external single-coil curve plus field interaction; it is already borehole-wall referenced
+            g_function = calc_g_func_for_multiple_lengths(
+                borehole_spacing(self.pygfunction_borehole, self.pre_designed_locations),
+                [self.pre_designed_height],
+                self.pygfunction_borehole.r_b,
+                self.pygfunction_borehole.D,
+                m_flow_borehole,
+                self.bhe_type,
+                eskilson_log_times(),
+                self.pre_designed_locations,
+                self.fluid,
+                self.pipe,
+                self.grout,
+                self.soil,
+            )
+            g_helical = array(next(iter(g_function.g_lts.values())))
+            return array(g_function.log_time), g_helical, g_helical.copy()
+
         ts = self.pre_designed_height**2 / (9 * self.soil.alpha)
         log_time_lts = eskilson_log_times()
         time_values = exp(log_time_lts) * ts

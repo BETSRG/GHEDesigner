@@ -361,6 +361,25 @@ def get_loads(name, comp_type: str, data: dict) -> list[float]:
         return read_csv_column(data["file_path"], column)
 
 
+def get_hourly_undisturbed_ground_temperature(data: dict) -> list[float]:
+    """
+    Read a one-year hourly undisturbed ground temperature profile (C) given either inline or as a CSV column.
+
+    :param data: the soil "hourly_undisturbed_ground_temperature" input object
+    """
+    if "temperature_values_c" in data:
+        return [float(x) for x in data["temperature_values_c"]]
+    if "column_name" in data and "column_number" in data:
+        raise ValueError("Both column_name and column_number cannot be provided for the hourly ground temperature")
+    if "column_name" in data:
+        column = data["column_name"]
+    elif "column_number" in data:
+        column = data["column_number"]
+    else:
+        raise ValueError("column_name or column_number must be provided for the hourly ground temperature file")
+    return [float(x) for x in read_csv_column(data["file_path"], column)]
+
+
 def validate_nonnegative_loads(loads, load_type: str, building_name: str) -> np.ndarray:
     """Return building loads as floats after checking that none are negative."""
     values = np.asarray(loads, dtype=float)
