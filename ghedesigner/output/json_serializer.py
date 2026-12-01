@@ -118,7 +118,7 @@ class JsonSerializer:
             )
         if ghe.is_helical:
             obj["ghe_system"]["g_function_source"] = (
-                "external single helical coil g-function with pygfunction field interaction correction"
+                "external single helical coil g-function plus uniform heat rate finite line source coil interaction"
             )
             obj["ghe_system"]["g_function_reference_length"] = unit(ghe.bhe.g_curve.length_m, "m")
 

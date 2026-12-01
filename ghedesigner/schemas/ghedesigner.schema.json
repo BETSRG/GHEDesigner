@@ -711,7 +711,7 @@
     "helical_g_function": {
       "title": "Single-coil g-function",
       "type": "object",
-      "description": "CSV file with an externally computed, borehole-wall-referenced g-function for one isolated helical coil, covering the first simulation hour through the end of the simulation. Interaction between coils in a field is added automatically.",
+      "description": "CSV file with an externally computed, borehole-wall-referenced g-function for one isolated helical coil, covering the first simulation hour through the end of the simulation. It should be computed with a uniform heat rate boundary condition: interaction between coils in a field is added automatically as uniform heat rate finite line source terms.",
       "properties": {
         "file_path": {
           "title": "G-function file path",

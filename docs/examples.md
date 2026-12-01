@@ -74,8 +74,11 @@ being computed from pipe geometry:
   computed for, and it fixes the simulated and sized length.
 
 For a field of coils, GHEDesigner adds the thermal interaction between coils to the single-coil curve:
-`g_field = g_coil + (g_vertical_field - g_vertical_single)`, where the bracketed term is computed with pygfunction for
-equivalent vertical boreholes of the same length, burial depth and diameter. Sizing (`borefield_layout_constraints` and
+`g_field = g_coil + (1/N) sum_i sum_(j != i) FLS(t, d_ij)`, where FLS is the finite line source response between two
+equivalent vertical line sources of the coil length and burial depth a distance `d_ij` apart (pygfunction, including
+image sources). This assumes a uniform heat rate in every coil, so the single-coil g-function should be computed with a
+uniform heat rate boundary condition too; with that, the superposition is exact apart from representing neighboring
+coils as line sources. The interaction is zero for a single coil. Sizing (`borefield_layout_constraints` and
 `design`) selects the number of coils at the fixed length. A `fixed_borefield` with `loads` is simulated without sizing.
 
 Because shallow coils see seasonal ground temperature swings, helical coils require

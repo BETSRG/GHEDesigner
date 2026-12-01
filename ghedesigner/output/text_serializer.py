@@ -104,7 +104,7 @@ class TextSerializer:
             out += d_row(
                 width,
                 "G-Function Source:",
-                "External single-coil g-function + field interaction",
+                "External single-coil g-function + FLS coil interaction",
                 f_str,
                 n_tabs=1,
             )

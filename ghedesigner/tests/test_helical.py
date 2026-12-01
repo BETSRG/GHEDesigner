@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import pandas as pd
+import pygfunction as gt
 import pytest
 
 from ghedesigner.constants import HOURS_IN_YEAR, SEC_IN_HR, TWO_PI
@@ -11,11 +12,11 @@ from ghedesigner.ghe.boreholes.factory import get_bhe_object
 from ghedesigner.ghe.boreholes.helical_borehole import HelicalCoil
 from ghedesigner.ghe.coordinates import rectangle
 from ghedesigner.ghe.gfunction import (
-    HELICAL_MIN_INTERACTION_LOG_TIME,
     GFunction,
     calc_g_func_for_multiple_lengths,
     calc_helical_field_g_function,
     load_helical_g_curve,
+    uniform_heat_rate_interaction,
 )
 from ghedesigner.ghe.ground_heat_exchangers import GHE
 from ghedesigner.ghe.helical_g_curve import HelicalGCurve
@@ -182,13 +183,12 @@ class TestHelicalGFunction(GHEBaseTest):
         correction = g - self.curve.g
         self.assertTrue(np.all(np.isfinite(g)))
         self.assertTrue(np.all(correction >= 0.0))
-        # no interaction at short times, substantial interaction at long times
-        np.testing.assert_array_equal(correction[self.curve.log_time < HELICAL_MIN_INTERACTION_LOG_TIME], 0.0)
+        # negligible interaction at short times (including below Eskilson's range), substantial at long times
+        self.assertLess(np.max(correction[self.curve.log_time < -8.5]), 1e-9)
         self.assertLess(correction[np.searchsorted(self.curve.log_time, -5.0)], 1e-3)
         self.assertGreater(correction[-1], 0.5)
-        # the interaction grows with time
-        long_time = self.curve.log_time > 0.0
-        self.assertTrue(np.all(np.diff(correction[long_time]) >= -1e-9))
+        # the interaction grows with time over the whole curve
+        self.assertTrue(np.all(np.diff(correction) >= -1e-12))
 
     def test_multiple_length_dispatch_for_helical(self):
         pipe = Pipe.init_helical(RB_STAR, self.curve)
@@ -338,20 +338,20 @@ class TestHelicalManager(GHEBaseTest):
         self.assertIn("External", (out / "SimulationSummary.txt").read_text())
 
 
-def test_field_interaction_falls_back_when_ubwt_solver_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    import ghedesigner.ghe.gfunction as gfunction_module  # noqa: PLC0415
+def test_uniform_heat_rate_interaction_matches_pairwise_sum() -> None:
+    # distance grouping must reproduce the brute-force (1/N) sum_i sum_{j != i} FLS(t, d_ij)
+    h, depth, r_b, alpha = HELIX_LENGTH, 0.5, 0.15, 1.8 / 2.2e6
+    ts = h**2 / (9.0 * alpha)
+    time_values = np.exp(np.linspace(-6.0, 5.0, 23)) * ts
+    coordinates = [(0.0, 0.0), (3.0, 0.0), (6.0, 0.0), (0.0, 4.0), (3.0, 4.0), (7.5, 2.5)]
+    boreholes = [Borehole(borehole_height=h, burial_depth=depth, borehole_radius=r_b, x=x, y=y) for x, y in coordinates]
+    expected = np.zeros_like(time_values)
+    for i, b_i in enumerate(boreholes):
+        for j, b_j in enumerate(boreholes):
+            if i != j:
+                expected += gt.heat_transfer.finite_line_source(time_values, alpha, b_i, b_j)
+    expected /= len(boreholes)
 
-    class BrokenGFunction:
-        def __init__(self, boreholes, _alpha, time, **_kwargs):
-            # oscillating, non-physical values like pygfunction produces when it fails
-            self.gFunc = np.where(np.arange(len(time)) % 2 == 0, 5.0, -5.0) * len(boreholes)
-
-    monkeypatch.setattr(gfunction_module, "gFunction", BrokenGFunction)
-    curve = synthetic_g_curve()
-    alpha = 1.8 / 2.2e6
-    g = calc_helical_field_g_function(curve, rectangle(2, 2, 3.0, 3.0), 0.5, 0.15, alpha)
-    correction = g - curve.g
-    assert np.all(np.isfinite(correction))
-    assert np.all(correction >= 0.0)
-    assert np.all(np.diff(correction) >= -1e-9)
-    assert correction[-1] > 0.5
+    actual = uniform_heat_rate_interaction(coordinates, h, depth, r_b, alpha, time_values)
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-12)
+    np.testing.assert_array_equal(uniform_heat_rate_interaction([(0.0, 0.0)], h, depth, r_b, alpha, time_values), 0.0)

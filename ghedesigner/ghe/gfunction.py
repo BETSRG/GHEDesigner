@@ -11,12 +11,7 @@ from scipy.interpolate import interp1d, lagrange
 
 from ghedesigner.enums import BHType
 from ghedesigner.ghe.helical_g_curve import HelicalGCurve
-from ghedesigner.utilities import eskilson_log_times, read_csv_column
-
-# Shortest ln(t/ts) at which the helical field interaction correction is evaluated (Eskilson's shortest time).
-HELICAL_MIN_INTERACTION_LOG_TIME = -8.5
-# Longest ln(t/ts) at which it is evaluated; well past any practical simulation length, the interaction is held there.
-HELICAL_MAX_INTERACTION_LOG_TIME = 8.0
+from ghedesigner.utilities import read_csv_column
 
 pyg_bh_type_map = {
     BHType.SINGLEUTUBE.name: PygBHType.SINGLE_UTUBE.name,
@@ -122,17 +117,48 @@ def load_helical_g_curve(
     return HelicalGCurve(log_time=log_time, g=g_values, length_m=length_m)
 
 
-def _uniform_heat_rate_interaction(
+# finite line source responses keyed by (length, burial depth, diffusivity, times), then by distance
+_fls_cache: dict[tuple, dict[float, np.ndarray]] = {}
+_FLS_CACHE_MAX_ENTRIES = 8
+
+
+def uniform_heat_rate_interaction(
     coordinates: list, h: float, depth: float, r_b: float, alpha: float, time_values: np.ndarray
 ) -> np.ndarray:
-    """Field-average interaction g-function, (1/N) sum_i sum_{j != i} FLS(t, d_ij), for equal heat rates."""
-    boreholes = [Borehole(h, depth, r_b, x, y) for x, y in coordinates]
-    total = np.zeros_like(time_values, dtype=float)
-    for i, b_i in enumerate(boreholes):
-        for b_j in boreholes[i + 1 :]:
-            # FLS between two equal-length boreholes is symmetric
-            total += 2.0 * np.asarray(gt.heat_transfer.finite_line_source(time_values, alpha, b_i, b_j), dtype=float)
-    return total / len(boreholes)
+    """
+    Field-average coil-to-coil interaction g-function for equal, uniform heat rates:
+
+        g_interaction(t) = (1/N) sum_i sum_{j != i} FLS(t, d_ij)
+
+    where FLS is the finite line source response between two equivalent vertical line sources of length ``h`` buried
+    at ``depth`` and ``d_ij`` apart (pygfunction, real and image sources, evaluated point-wise). The FLS between two
+    equal sources depends only on their distance, so pairs are grouped by unique distance.
+    """
+    n = len(coordinates)
+    time_values = np.asarray(time_values, dtype=float)
+    if n <= 1:
+        return np.zeros_like(time_values)
+    points = np.asarray(coordinates, dtype=float)
+    i_idx, j_idx = np.triu_indices(n, k=1)
+    distances = np.hypot(points[i_idx, 0] - points[j_idx, 0], points[i_idx, 1] - points[j_idx, 1])
+    # group pair distances to 1 micrometre; neighbors closer than the coil radius are evaluated at the radius
+    unique_distances, pair_counts = np.unique(np.round(np.maximum(distances, r_b), 6), return_counts=True)
+
+    # sizing searches evaluate many fields sharing the same spacings, so cache the response per distance
+    cache = _fls_cache.setdefault((h, depth, alpha, time_values.tobytes()), {})
+    missing = np.array([d for d in unique_distances if d not in cache], dtype=float)
+    if missing.size:
+        values = np.atleast_2d(
+            gt.heat_transfer.finite_line_source_vectorized(time_values, alpha, missing, h, depth, h, depth)
+        )
+        for d, row in zip(missing, values):
+            cache[float(d)] = np.asarray(row, dtype=float)
+    if len(_fls_cache) > _FLS_CACHE_MAX_ENTRIES:
+        _fls_cache.pop(next(iter(_fls_cache)))
+
+    # each unordered pair contributes to both coils
+    total = sum(2.0 * count * cache[float(d)] for d, count in zip(unique_distances, pair_counts))
+    return np.asarray(total, dtype=float) / n
 
 
 def calc_helical_field_g_function(
@@ -141,64 +167,29 @@ def calc_helical_field_g_function(
     depth: float,
     r_b: float,
     alpha: float,
-    min_interaction_log_time: float = HELICAL_MIN_INTERACTION_LOG_TIME,
 ) -> np.ndarray:
     """
-    Field g-function for helical coils from a single-coil g-function plus a borehole-interaction correction:
+    Field g-function for helical coils from a single-coil g-function plus the coil-to-coil interaction:
 
-        g_field = g_single_coil + (g_vertical_field - g_vertical_single)
+        g_field = g_single_coil + (1/N) sum_i sum_{j != i} FLS(t, d_ij)
 
-    The external curve supplies the near-field helix response; pygfunction (uniform borehole wall temperature) on
-    equivalent vertical boreholes of the same length, burial depth and radius supplies only the thermal interaction
-    between coils. For a single coil the correction is exactly zero.
-
-    pygfunction is numerically fragile for short boreholes on arbitrary dense time grids, so the interaction is
-    evaluated on Eskilson's log-times (extended in 0.5 steps toward the end of the external curve, up to
-    ``HELICAL_MAX_INTERACTION_LOG_TIME``) and linearly interpolated in ln(t/ts) onto the external curve's times. It
-    is zero before ``min_interaction_log_time`` (coils do not interact that early) and held constant past the end of
-    the evaluation grid (the interaction has plateaued by then).
+    The external single-coil curve is computed with a uniform heat rate, so the interaction uses the same boundary
+    condition. Under uniform heat rates the field response is exactly each coil's own response plus the finite line
+    source responses of its neighbors, so this superposition introduces no boundary-condition mismatch; the only
+    approximation is representing each neighboring coil as an equivalent vertical line source of the same length and
+    burial depth. It is evaluated directly at the external curve's times. For a single coil the interaction is zero.
     """
     g_single = curve.g.copy()
     if len(coordinates) <= 1:
         return g_single
 
-    h = curve.length_m
-    ts = h**2 / (9.0 * alpha)
-    grid = np.asarray([x for x in eskilson_log_times() if x >= min_interaction_log_time], dtype=float)
-    grid_end = min(max(float(curve.log_time[-1]), float(grid[-1])), HELICAL_MAX_INTERACTION_LOG_TIME)
-    extension = np.arange(np.floor(grid[-1] * 2.0) / 2.0 + 0.5, grid_end + 0.5, 0.5)
-    grid = np.concatenate([grid, extension])
-    time_values = np.exp(grid) * ts
-    options = {
-        "nSegments": 8,
-        "segment_ratios": gt.utilities.segment_ratios(nSegments=8, end_length_ratio=0.02),
-        "disp": False,
-    }
-
-    def ubwt_g(points: list) -> np.ndarray:
-        boreholes = [Borehole(h, depth, r_b, x, y) for x, y in points]
-        g_func = gFunction(boreholes, alpha, time=time_values, boundary_condition="UBWT", options=options)
-        return np.asarray(g_func.gFunc, dtype=float)
-
-    def is_valid(values: np.ndarray) -> bool:
-        tolerance = 1.0e-6
-        return bool(
-            np.all(np.isfinite(values)) and np.min(values) >= -tolerance and np.all(np.diff(values) >= -tolerance)
-        )
-
-    interaction = ubwt_g(list(coordinates)) - ubwt_g([coordinates[0]])
-    if not is_valid(interaction):
-        # pygfunction's solver occasionally fails for short boreholes; fall back to the robust (slightly
-        # conservative) uniform heat transfer rate interaction from point-wise finite line source evaluations
-        print("Warning: UBWT helical field interaction failed; using the uniform heat rate approximation instead.")
-        interaction = _uniform_heat_rate_interaction(coordinates, h, depth, r_b, alpha, time_values)
-        if not is_valid(interaction):
-            raise ValueError("Failed to compute a valid borehole interaction correction for the helical field")
-    interaction = np.maximum(interaction, 0.0)
-    # anchor zero interaction at the start of the grid
-    interaction[0] = 0.0
-    correction = np.interp(curve.log_time, grid, interaction, left=0.0, right=float(interaction[-1]))
-    return g_single + correction
+    ts = curve.length_m**2 / (9.0 * alpha)
+    time_values = np.exp(curve.log_time) * ts
+    interaction = uniform_heat_rate_interaction(coordinates, curve.length_m, depth, r_b, alpha, time_values)
+    tolerance = 1.0e-9
+    if not (np.all(np.isfinite(interaction)) and np.min(interaction) >= -tolerance):
+        raise ValueError("Failed to compute a valid coil-to-coil interaction for the helical field")
+    return g_single + np.maximum(interaction, 0.0)
 
 
 def calc_g_func_for_multiple_lengths(

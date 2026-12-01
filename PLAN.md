@@ -43,7 +43,7 @@ Decisions agreed with the user:
 In [gfunction.py](ghedesigner/ghe/gfunction.py):
 
 - `load_comsol_g_function(path, ...)` reads a CSV with a `ln(t/ts)` column (or time in seconds, converted using ts = H²/9α at the COMSOL length) and a `g` column. It checks that the curve covers ln(1 h/ts) to ln(sim end/ts) and raises an error otherwise (no silent extrapolation).
-- `calc_helical_field_g_function(coordinates, H, D, r_b, alpha, comsol_curve)` returns `g_COMSOL + (g_pyg(field) − g_pyg(single))`. pygfunction runs with **UBWT** on equivalent vertical boreholes (same H, D, r_b = helix outer radius) at the COMSOL log-times. No pipe model is needed. For one borehole the correction is exactly zero, so the result equals the COMSOL curve. The result is wrapped in the existing `GFunction` (single height key) so downstream code is unchanged.
+- `calc_helical_field_g_function(coordinates, H, D, r_b, alpha, comsol_curve)` returns `g_COMSOL + (g_pyg(field) − g_pyg(single))`. _(Superseded: implemented with a uniform heat rate to match the COMSOL boundary condition; see Implementation notes.)_ pygfunction runs with **UBWT** on equivalent vertical boreholes (same H, D, r_b = helix outer radius) at the COMSOL log-times. No pipe model is needed. For one borehole the correction is exactly zero, so the result equals the COMSOL curve. The result is wrapped in the existing `GFunction` (single height key) so downstream code is unchanged.
 - Add one dispatcher, `build_g_function(bhe_type, ...)`, that routes helical to the function above and everything else to the existing `calc_g_func_for_multiple_lengths`. Replace the direct calls in [bisection_1d.py](ghedesigner/ghe/search/bisection_1d.py) (×2), [search/rowwise.py](ghedesigner/ghe/search/rowwise.py), [manager.py](ghedesigner/ghe/manager.py) `initialize_pre_designed_ghe`, and `GHE.compute_g_functions` (a no-op for helical).
 
 ### 4. Fixed-length simulation and count sizing
@@ -109,11 +109,21 @@ First, copy this plan to `PLAN.md` at the repo root. Then commit after each chun
 
 - No separate `build_g_function` dispatcher: `calc_g_func_for_multiple_lengths` routes `BHType.HELICAL` itself, so
   every existing call site (searches, manager, GHE) works unchanged.
-- pygfunction's g-function solver is numerically unstable for short (7.6 m) boreholes on arbitrary dense time grids
-  (values of 1e15 or sign flips). The field interaction term is therefore computed on Eskilson's log-times (plus 0.5
-  steps out to ln(t/ts) = 8) and interpolated onto the COMSOL times, is zero before ln(t/ts) = -8.5, and is checked to be
-  finite, non-negative and non-decreasing. If the UBWT solve fails the check, it falls back to the uniform heat rate
-  finite line source pair sum (slightly conservative), with a printed warning.
+- **Field interaction uses uniform heat rate, not UBWT.** The COMSOL single-coil g-function is computed with a uniform
+  heat rate, so the interaction uses the same boundary condition:
+  `g_field = g_COMSOL + (1/N) Σᵢ Σⱼ≠ᵢ FLS(t, dᵢⱼ)`. Under uniform heat rates this superposition is exact: the field
+  response is each coil's own response plus its neighbors' finite line source responses. The only approximation is
+  treating each neighboring coil as an equivalent vertical line source of the same length and burial depth. The
+  UBWT difference `g_pyg_field − g_pyg_single` originally planned here would have mixed boundary conditions. It also
+  predicts roughly 30–40% less long-time interaction than uniform heat rate, so uniform heat rate is the more
+  conservative choice for sizing.
+- The finite line source terms come from pygfunction's `finite_line_source_vectorized` (real and image sources). They
+  are evaluated directly at the COMSOL time points, grouped by unique coil-to-coil distance, and cached per distance
+  across the trial fields of a sizing search. This also avoids pygfunction's g-function solver, which is numerically
+  unstable for short (7.6 m) boreholes on dense time grids (values of 1e15 or sign flips). No log-time grid
+  interpolation or fallback is needed.
+- The single-coil COMSOL comparison cannot validate the interaction term, because it is zero for one coil. A
+  multi-coil COMSOL run (even 2 coils) is needed to check it.
 - R_b\* and the COMSOL curve sit in the `pipe` block (`arrangement: "helical"`), and the g-function file has its own
   `coil_active_length_m`. Columns are referenced by header name only. The `grout` block is still required by the
   schema even though helical coils do not use it.
