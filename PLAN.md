@@ -104,3 +104,19 @@ First, copy this plan to `PLAN.md` at the repo root. Then commit after each chun
 - **COMSOL comparison** (the acceptance test): run `uv run ghedesigner demos/simulate_helical_single_25ft.json out/` and compare `TimeDependentValues.csv` HP EFT and T_b hour by hour with the COMSOL export. Report max/mean absolute error and RMSE for each quantity. Once the tolerance is agreed, store COMSOL data as a regression baseline in `tests/test_data/` and turn the comparison into a pytest.
 - **Sizing:** run the helical rectangle demo and check that the chosen count is the smallest field whose hourly EFT stays within min/max, by simulating count−1 and count.
 - **Regression:** `uv run pytest -n auto` (existing demo baselines unchanged) and `uv run pre-commit run -a`.
+
+## Implementation notes (deviations from the plan)
+
+- No separate `build_g_function` dispatcher: `calc_g_func_for_multiple_lengths` routes `BHType.HELICAL` itself, so
+  every existing call site (searches, manager, GHE) works unchanged.
+- pygfunction's g-function solver is numerically unstable for short (7.6 m) boreholes on arbitrary dense time grids
+  (values of 1e15 or sign flips). The field interaction term is therefore computed on Eskilson's log-times (plus 0.5
+  steps out to ln(t/ts) = 8) and interpolated onto the COMSOL times, is zero before ln(t/ts) = -8.5, and is checked to be
+  finite, non-negative and non-decreasing. If the UBWT solve fails the check, it falls back to the uniform heat rate
+  finite line source pair sum (slightly conservative), with a printed warning.
+- R_b\* and the COMSOL curve sit in the `pipe` block (`arrangement: "helical"`), and the g-function file has its own
+  `coil_active_length_m`. Columns are referenced by header name only. The `grout` block is still required by the
+  schema even though helical coils do not use it.
+- Fixed-borefield simulations run for `simulation_control.sizing_years`.
+- The helical demos use synthetic placeholder inputs (finite line source g-function, sinusoidal UGT) until the COMSOL
+  data is available.

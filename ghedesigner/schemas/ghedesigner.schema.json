@@ -680,8 +680,12 @@
           "title": "Undisturbed ground temperature",
           "type": "number",
           "format": "Centigrade",
-          "description": "Undisturbed, far-field soil temperature. Units: degrees Celsius (\u00b0C).",
+          "description": "Undisturbed, far-field soil temperature. Optional when an hourly undisturbed ground temperature is given, in which case the annual mean of the hourly values is used. Units: degrees Celsius (\u00b0C).",
           "x-unit": "C"
+        },
+        "hourly_undisturbed_ground_temperature": {
+          "title": "Hourly undisturbed ground temperature",
+          "$ref": "#/$defs/hourly_undisturbed_ground_temperature"
         },
         "ground_temperature_model": {
           "title": "Seasonal ground temperature model",
@@ -690,8 +694,131 @@
       },
       "required": [
         "thermal_conductivity_w_per_m_k",
-        "volumetric_heat_capacity_j_per_m3_k",
-        "undisturbed_ground_temperature_c"
+        "volumetric_heat_capacity_j_per_m3_k"
+      ],
+      "anyOf": [
+        {
+          "title": "Constant undisturbed ground temperature",
+          "required": ["undisturbed_ground_temperature_c"]
+        },
+        {
+          "title": "Hourly undisturbed ground temperature",
+          "required": ["hourly_undisturbed_ground_temperature"]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "helical_g_function": {
+      "title": "Single-coil g-function",
+      "type": "object",
+      "description": "CSV file with an externally computed, borehole-wall-referenced g-function for one isolated helical coil, covering the first simulation hour through the end of the simulation. Interaction between coils in a field is added automatically.",
+      "properties": {
+        "file_path": {
+          "title": "G-function file path",
+          "$ref": "#/$defs/file_path"
+        },
+        "coil_active_length_m": {
+          "title": "Coil active length",
+          "$ref": "#/$defs/active_borehole_length_m",
+          "description": "Active length of the coil the g-function was computed for. Simulations and sizing use this length. Units: meters (m)."
+        },
+        "g_column": {
+          "title": "G-function column name",
+          "$ref": "#/$defs/column_name"
+        },
+        "log_time_column": {
+          "title": "Log-time column name",
+          "$ref": "#/$defs/column_name",
+          "description": "Column holding dimensionless time ln(t/ts), with ts = H^2 / (9 alpha)."
+        },
+        "time_seconds_column": {
+          "title": "Time column name",
+          "$ref": "#/$defs/column_name",
+          "description": "Column holding elapsed time in seconds."
+        }
+      },
+      "oneOf": [
+        {
+          "title": "Dimensionless log-time axis",
+          "required": ["log_time_column"],
+          "not": {
+            "title": "Time in seconds given",
+            "required": ["time_seconds_column"]
+          }
+        },
+        {
+          "title": "Time axis in seconds",
+          "required": ["time_seconds_column"],
+          "not": { "title": "Log-time given", "required": ["log_time_column"] }
+        }
+      ],
+      "required": ["file_path", "coil_active_length_m", "g_column"],
+      "additionalProperties": false
+    },
+    "hourly_undisturbed_ground_temperature": {
+      "title": "Hourly undisturbed ground temperature",
+      "type": "object",
+      "description": "One year (8760 hours, starting January 1 at 00:00, aligned with the hourly loads) of undisturbed ground temperatures at the ground heat exchanger, repeated every simulation year. Requires the hourly simulation method; used by stand-alone ground heat exchangers only.",
+      "properties": {
+        "temperature_values_c": {
+          "title": "Hourly temperature values",
+          "type": "array",
+          "minItems": 8760,
+          "maxItems": 8760,
+          "items": {
+            "title": "Temperature",
+            "type": "number",
+            "description": "Units: degrees Celsius (\u00b0C).",
+            "x-unit": "C"
+          },
+          "description": "8760 hourly undisturbed ground temperatures. Units: degrees Celsius (\u00b0C).",
+          "x-unit": "C"
+        },
+        "file_path": {
+          "title": "Ground temperature file path",
+          "$ref": "#/$defs/file_path"
+        },
+        "column_name": {
+          "title": "CSV column name",
+          "$ref": "#/$defs/column_name"
+        },
+        "column_number": {
+          "title": "CSV column number",
+          "$ref": "#/$defs/column_number"
+        }
+      },
+      "oneOf": [
+        {
+          "title": "Enter hourly values",
+          "required": ["temperature_values_c"],
+          "not": {
+            "anyOf": [
+              { "title": "File path given", "required": ["file_path"] },
+              { "title": "Column name given", "required": ["column_name"] },
+              { "title": "Column number given", "required": ["column_number"] }
+            ]
+          }
+        },
+        {
+          "title": "Read a CSV column by name",
+          "required": ["file_path", "column_name"],
+          "not": {
+            "anyOf": [
+              { "title": "Values given", "required": ["temperature_values_c"] },
+              { "title": "Column number given", "required": ["column_number"] }
+            ]
+          }
+        },
+        {
+          "title": "Read a CSV column by number",
+          "required": ["file_path", "column_number"],
+          "not": {
+            "anyOf": [
+              { "title": "Values given", "required": ["temperature_values_c"] },
+              { "title": "Column name given", "required": ["column_name"] }
+            ]
+          }
+        }
       ],
       "additionalProperties": false
     },
@@ -785,12 +912,40 @@
             "single_u_tube",
             "double_u_tube_series",
             "double_u_tube_parallel",
-            "coaxial"
+            "coaxial",
+            "helical"
           ],
           "description": "Pipe arrangement specified."
         }
       },
       "oneOf": [
+        {
+          "title": "Shallow helical coil",
+          "description": "Shallow helical coil heat exchanger defined by an effective borehole thermal resistance and an externally computed (e.g. COMSOL) single-coil g-function. Coil length is fixed by the g-function; sizing selects the number of coils. Requires an hourly undisturbed ground temperature and is simulated hourly. Not available in district networks.",
+          "properties": {
+            "arrangement": {
+              "title": "Arrangement",
+              "const": "helical"
+            },
+            "effective_borehole_thermal_resistance_m_k_per_w": {
+              "title": "Effective borehole thermal resistance",
+              "type": "number",
+              "minimum": 0,
+              "description": "Effective thermal resistance between the mean fluid temperature and the borehole wall, per meter of active coil length. Units: meter-kelvin per watt (m·K/W).",
+              "x-unit": "(m*K)/W"
+            },
+            "g_function": {
+              "title": "Single-coil g-function",
+              "$ref": "#/$defs/helical_g_function"
+            }
+          },
+          "required": [
+            "arrangement",
+            "effective_borehole_thermal_resistance_m_k_per_w",
+            "g_function"
+          ],
+          "additionalProperties": false
+        },
         {
           "title": "Single U-tube",
           "properties": {

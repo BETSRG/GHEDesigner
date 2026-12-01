@@ -122,6 +122,19 @@ def load_helical_g_curve(
     return HelicalGCurve(log_time=log_time, g=g_values, length_m=length_m)
 
 
+def _uniform_heat_rate_interaction(
+    coordinates: list, h: float, depth: float, r_b: float, alpha: float, time_values: np.ndarray
+) -> np.ndarray:
+    """Field-average interaction g-function, (1/N) sum_i sum_{j != i} FLS(t, d_ij), for equal heat rates."""
+    boreholes = [Borehole(h, depth, r_b, x, y) for x, y in coordinates]
+    total = np.zeros_like(time_values, dtype=float)
+    for i, b_i in enumerate(boreholes):
+        for b_j in boreholes[i + 1 :]:
+            # FLS between two equal-length boreholes is symmetric
+            total += 2.0 * np.asarray(gt.heat_transfer.finite_line_source(time_values, alpha, b_i, b_j), dtype=float)
+    return total / len(boreholes)
+
+
 def calc_helical_field_g_function(
     curve: HelicalGCurve,
     coordinates: list,
@@ -167,10 +180,20 @@ def calc_helical_field_g_function(
         g_func = gFunction(boreholes, alpha, time=time_values, boundary_condition="UBWT", options=options)
         return np.asarray(g_func.gFunc, dtype=float)
 
+    def is_valid(values: np.ndarray) -> bool:
+        tolerance = 1.0e-6
+        return bool(
+            np.all(np.isfinite(values)) and np.min(values) >= -tolerance and np.all(np.diff(values) >= -tolerance)
+        )
+
     interaction = ubwt_g(list(coordinates)) - ubwt_g([coordinates[0]])
-    negative_tolerance = 1.0e-6
-    if not np.all(np.isfinite(interaction)) or np.min(interaction) < -negative_tolerance:
-        raise ValueError("Failed to compute a valid borehole interaction correction for the helical field")
+    if not is_valid(interaction):
+        # pygfunction's solver occasionally fails for short boreholes; fall back to the robust (slightly
+        # conservative) uniform heat transfer rate interaction from point-wise finite line source evaluations
+        print("Warning: UBWT helical field interaction failed; using the uniform heat rate approximation instead.")
+        interaction = _uniform_heat_rate_interaction(coordinates, h, depth, r_b, alpha, time_values)
+        if not is_valid(interaction):
+            raise ValueError("Failed to compute a valid borehole interaction correction for the helical field")
     interaction = np.maximum(interaction, 0.0)
     # anchor zero interaction at the start of the grid
     interaction[0] = 0.0

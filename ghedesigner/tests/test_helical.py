@@ -336,3 +336,22 @@ class TestHelicalManager(GHEBaseTest):
         self.assertEqual(summary["simulation_parameters"]["simulation_load_method"], "HOURLY")
         self.assertIn("hourly", ghe_system["soil_undisturbed_ground_temp_profile"])
         self.assertIn("External", (out / "SimulationSummary.txt").read_text())
+
+
+def test_field_interaction_falls_back_when_ubwt_solver_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ghedesigner.ghe.gfunction as gfunction_module  # noqa: PLC0415
+
+    class BrokenGFunction:
+        def __init__(self, boreholes, _alpha, time, **_kwargs):
+            # oscillating, non-physical values like pygfunction produces when it fails
+            self.gFunc = np.where(np.arange(len(time)) % 2 == 0, 5.0, -5.0) * len(boreholes)
+
+    monkeypatch.setattr(gfunction_module, "gFunction", BrokenGFunction)
+    curve = synthetic_g_curve()
+    alpha = 1.8 / 2.2e6
+    g = calc_helical_field_g_function(curve, rectangle(2, 2, 3.0, 3.0), 0.5, 0.15, alpha)
+    correction = g - curve.g
+    assert np.all(np.isfinite(correction))
+    assert np.all(correction >= 0.0)
+    assert np.all(np.diff(correction) >= -1e-9)
+    assert correction[-1] > 0.5

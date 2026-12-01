@@ -58,6 +58,35 @@ For district systems, use the same JSON files through the CLI or create a `GHEHP
 | `simulate_1_pipe_1_ghe_1_bldg_district.json`                   | One-pipe district simulation using heat pump performance data and a pre-designed GHE. |
 | `simulate_2_pipe_3_ghe_6_bldg_district_HOURLY.json`            | Two-pipe district simulation using hourly loads and fixed COP conversion.             |
 | `simulate_1_pipe_3_ghe_6_bldg_district_HOURLY_horizontal.json` | Compact network schema example with isolated and coupled buried horizontal piping.    |
+| `simulate_helical_single_25ft.json`                            | Hourly simulation of one fixed 25 ft shallow helical coil with an hourly ground temp. |
+| `find_design_helical_rectangle_25ft.json`                      | Sizing the number of 25 ft shallow helical coils in a rectangular field.              |
+
+## Shallow Helical Coils
+
+Shallow helical coil GHEs use `pipe.arrangement: "helical"`. Their thermal behavior is supplied by the user instead of
+being computed from pipe geometry:
+
+- `effective_borehole_thermal_resistance_m_k_per_w`: the effective resistance R_b\* between the mean fluid temperature
+  and the borehole wall, per meter of active coil length.
+- `g_function`: a CSV file with an externally computed (for example COMSOL) g-function for one isolated coil, referenced
+  to the borehole wall, with time given as ln(t/ts) or in seconds. It must cover the first simulation hour through the
+  end of the simulation; GHEDesigner does not extrapolate it. `coil_active_length_m` is the coil length the curve was
+  computed for, and it fixes the simulated and sized length.
+
+For a field of coils, GHEDesigner adds the thermal interaction between coils to the single-coil curve:
+`g_field = g_coil + (g_vertical_field - g_vertical_single)`, where the bracketed term is computed with pygfunction for
+equivalent vertical boreholes of the same length, burial depth and diameter. Sizing (`borefield_layout_constraints` and
+`design`) selects the number of coils at the fixed length. A `fixed_borefield` with `loads` is simulated without sizing.
+
+Because shallow coils see seasonal ground temperature swings, helical coils require
+`soil.hourly_undisturbed_ground_temperature`: 8760 hourly values starting January 1 at 00:00 (aligned with the loads),
+repeated every simulation year, given inline or as a CSV column. An hourly ground temperature can also be used with
+vertical boreholes. Either one switches stand-alone GHE simulation and sizing to the hourly method, and hourly results
+in `TimeDependentValues.csv` include the undisturbed ground, borehole wall, mean fluid and exiting fluid temperatures.
+Helical coils and hourly ground temperatures are not yet supported in district network simulations.
+
+The g-function and hourly inputs used by the two helical demos are synthetic placeholders (a finite line source curve
+and a sinusoidal ground temperature), not COMSOL results.
 
 ## Input Features
 
@@ -68,7 +97,8 @@ reference for the complete field definitions. Common feature switches include:
   directly, and `load_aggregation_hourly` uses load aggregation with hourly system timesteps.
 - `soil`: defines `thermal_conductivity_w_per_m_k`, `volumetric_heat_capacity_j_per_m3_k`, and
   `undisturbed_ground_temperature_c` for every vertical GHE and horizontal pipe. Horizontal simulations add
-  `soil.ground_temperature_model` with seasonal amplitudes and phase lags.
+  `soil.ground_temperature_model` with seasonal amplitudes and phase lags. Stand-alone GHEs can instead use
+  `soil.hourly_undisturbed_ground_temperature` (see [Shallow Helical Coils](#shallow-helical-coils)).
 - `simulation_control.search_method`: `global_bupcrs`, `global_bupcrs_br`, `global_rowwise`, and `nelder_mead` size system
   GHEs; `simulation_only` simulates pre-designed GHEs.
 - `network.type`: `one_pipe` and `two_pipe` select an ordered, unidirectional district-loop topology.

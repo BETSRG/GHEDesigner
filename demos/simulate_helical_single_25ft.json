@@ -1,0 +1,57 @@
+{
+  "schema_version": 3,
+  "fluid": {
+    "fluid_type": "water",
+    "concentration_percent": 0,
+    "property_evaluation_temperature_c": 15
+  },
+  "soil": {
+    "thermal_conductivity_w_per_m_k": 1.5,
+    "volumetric_heat_capacity_j_per_m3_k": 2400000,
+    "hourly_undisturbed_ground_temperature": {
+      "file_path": "../ghedesigner/tests/test_data/helical_example_hourly_inputs.csv",
+      "column_name": "Undisturbed Ground Temperature [C]"
+    }
+  },
+  "simulation_control": {
+    "sizing_years": 5
+  },
+  "ground_heat_exchangers": {
+    "helix": {
+      "grout": {
+        "thermal_conductivity_w_per_m_k": 1.5,
+        "volumetric_heat_capacity_j_per_m3_k": 2400000
+      },
+      "pipe": {
+        "arrangement": "helical",
+        "effective_borehole_thermal_resistance_m_k_per_w": 0.08,
+        "g_function": {
+          "file_path": "../ghedesigner/tests/test_data/helical_example_g_function.csv",
+          "coil_active_length_m": 7.62,
+          "log_time_column": "ln_t_ts",
+          "g_column": "g"
+        }
+      },
+      "borehole": {
+        "top_depth_below_grade_m": 0.6,
+        "diameter_m": 0.6
+      },
+      "design_volumetric_flow_rate_per_borehole_l_per_s": 0.15,
+      "fixed_borefield": {
+        "arrangement": "manual",
+        "active_borehole_length_m": 7.62,
+        "borehole_coordinates_m": [
+          {
+            "x": 0.0,
+            "y": 0.0
+          }
+        ]
+      },
+      "loads": {
+        "file_path": "../ghedesigner/tests/test_data/helical_example_hourly_inputs.csv",
+        "column_name": "Single Coil Ground Load [W]",
+        "value_units": "W"
+      }
+    }
+  }
+}

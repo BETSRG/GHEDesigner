@@ -21,6 +21,12 @@
     "active_borehole_length": 55420.8252,
     "number_of_boreholes": 317
   },
+  "Network_Sizing_Study_3GHE_6HP_BUPCRS_Combinatorial": {
+    "skip_checks": true
+  },
+  "Network_Sizing_Study_3GHE_6HP_BUPCRS_Enumerated": {
+    "skip_checks": true
+  },
   "find_design_bi_rectangle_constrained_single_u_tube": {
     "active_borehole_length": 134.3916010670856,
     "number_of_boreholes": 71
@@ -44,6 +50,10 @@
   "find_design_bi_zoned_rectangle_single_u_tube": {
     "active_borehole_length": 134.8683054998697,
     "number_of_boreholes": 68
+  },
+  "find_design_helical_rectangle_25ft": {
+    "active_borehole_length": 7.62,
+    "number_of_boreholes": 28
   },
   "find_design_near_square_coaxial": {
     "active_borehole_length": 125.101019,
@@ -142,10 +152,8 @@
   "simulate_2_pipe_3_ghe_6_bldg_district_HOURLY": {
     "skip_checks": true
   },
-  "Network_Sizing_Study_3GHE_6HP_BUPCRS_Enumerated": {
-    "skip_checks": true
-  },
-  "Network_Sizing_Study_3GHE_6HP_BUPCRS_Combinatorial": {
-    "skip_checks": true
+  "simulate_helical_single_25ft": {
+    "active_borehole_length": 7.62,
+    "number_of_boreholes": 1
   }
 }
