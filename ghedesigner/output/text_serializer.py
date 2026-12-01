@@ -158,9 +158,10 @@ class TextSerializer:
         out += empty
 
         # --- Hybrid load monthly tables & simulation results (if present) ---
-        if getattr(ghe, "hybrid_load", None):
+        hybrid_load = getattr(ghe, "hybrid_load", None)
+        if hybrid_load is not None:
             monthly_load_values: list[list[Any]] = []
-            n_months = len(ghe.hybrid_load.monthly_cl) - 1
+            n_months = len(hybrid_load.monthly_cl) - 1
             n_years = int(n_months / 12)
             months = n_years * [
                 "January",
@@ -178,7 +179,7 @@ class TextSerializer:
             ]
 
             for i in range(1, n_months + 1):
-                hl = ghe.hybrid_load
+                hl = hybrid_load
                 monthly_load_values.append(
                     [
                         months[i - 1],

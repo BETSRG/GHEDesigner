@@ -1,4 +1,5 @@
 from math import ceil
+from typing import cast
 
 import numpy as np
 from pygfunction.boreholes import Borehole
@@ -8,6 +9,7 @@ from scipy.signal import fftconvolve
 from ghedesigner.constants import SEC_IN_HR, TWO_PI, VERSION
 from ghedesigner.enums import BHType, TimestepType
 from ghedesigner.ghe.boreholes.factory import get_bhe_object
+from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.gfunction import GFunction, calc_g_func_for_multiple_lengths
 from ghedesigner.ghe.ground_loads import HybridLoad
 from ghedesigner.ghe.pipe import Pipe
@@ -49,8 +51,9 @@ class GHE:
         # Equivalent borehole Heat Exchanger
         self.bhe_eq = self.bhe.to_single()
 
-        # Radial numerical short time step
-        self.bhe_eq.calc_sts_g_functions()
+        # Radial numerical short time step (helical coils use an external g-function covering short times instead)
+        if not self.is_helical:
+            self.bhe_eq.calc_sts_g_functions()
 
         # gFunction object
         self.gFunction = g_function
@@ -66,9 +69,14 @@ class GHE:
             self.times: np.ndarray = np.empty((0,), dtype=np.float64)
             self.loading: np.ndarray | None = None
 
-            self.hybrid_load = HybridLoad(
-                self.hourly_extraction_ground_loads, self.bhe_eq, self.bhe_eq, start_month, end_month
-            )
+            # The hybrid time step load is built from the radial numerical STS model, which helical coils do not
+            # have; helical coils are only simulated hourly.
+            self.hybrid_load: HybridLoad | None = None
+            if not self.is_helical:
+                sts_model = cast(SingleUTube, self.bhe_eq)
+                self.hybrid_load = HybridLoad(
+                    self.hourly_extraction_ground_loads, sts_model, sts_model, start_month, end_month
+                )
 
             # List of heat pump exiting fluid temperatures
             self.hp_eft: list[float] = []
@@ -91,7 +99,43 @@ class GHE:
         }
         return output
 
+    @property
+    def is_helical(self) -> bool:
+        return self.bhe_type == BHType.HELICAL
+
+    def _grab_helical_g_function(self) -> tuple[interp1d, interp1d]:
+        # Helical coils carry one g-function (the external single-coil curve, plus any field interaction) for their
+        # fixed active length. It already applies to the real coil, so no radius correction or STS stitching is done.
+        if len(self.gFunction.g_lts) != 1:
+            raise ValueError("Helical coils require exactly one g-function, computed for their fixed active length")
+        (height, g_values) = next(iter(self.gFunction.g_lts.items()))
+        if abs(float(height) - self.bhe.borehole.H) > 1.0e-6 * max(1.0, float(height)):
+            raise ValueError(
+                f"Helical g-function length {float(height):.4f} m does not match the active length "
+                f"{self.bhe.borehole.H:.4f} m; helical coil lengths are fixed."
+            )
+        g = interp1d(np.asarray(self.gFunction.log_time, dtype=float), np.asarray(g_values, dtype=float))
+        return g, g
+
+    def _check_helical_g_range(self, time_hours: np.ndarray) -> None:
+        # The external g-function must span from one time step to the end of the simulation; never extrapolate it.
+        ts = self.bhe_eq.t_s
+        dt_min = float(np.min(np.diff(np.hstack((0.0, time_hours)))))
+        needed_min = np.log(dt_min * SEC_IN_HR / ts)
+        needed_max = np.log(float(time_hours[-1]) * SEC_IN_HR / ts)
+        log_time = np.asarray(self.gFunction.log_time, dtype=float)
+        tol = 1.0e-9
+        if log_time[0] > needed_min + tol or log_time[-1] < needed_max - tol:
+            raise ValueError(
+                f"The helical g-function covers ln(t/ts) from {log_time[0]:.3f} to {log_time[-1]:.3f}, but this "
+                f"simulation needs {needed_min:.3f} (first time step) to {needed_max:.3f} (end of simulation), "
+                f"with ts = {ts:.4g} s. Extend the g-function data."
+            )
+
     def grab_g_function(self, b_over_h):
+        if self.is_helical:
+            return self._grab_helical_g_function()
+
         # interpolate for the Long time step g-function
         g_function, rb_value, _, _ = self.gFunction.g_function_interpolation(b_over_h)
         # correct the long time step for borehole radius
@@ -179,6 +223,9 @@ class GHE:
         return tf_out.tolist(), delta_tb_arr.tolist()
 
     def compute_g_functions(self, h_min: float, h_max: float):
+        if self.is_helical:
+            # Helical coil lengths are fixed; the g-function for that length is already set
+            return
         # Compute g-functions for a bracketed solution, based on min and max height
         self.gFunction = calc_g_func_for_multiple_lengths(
             self.b_spacing,
@@ -199,21 +246,26 @@ class GHE:
         b = self.b_spacing
         b_over_h = b / self.bhe.borehole.H
 
-        # Solve for equivalent single U-tube
-        self.bhe_eq = self.bhe.to_single()
-        # Update short time step object with equivalent single u-tube
-        self.bhe_eq.calc_sts_g_functions()
-        # Combine the short and long-term g-functions. The long term g-function
-        # is interpolated for specific B/H and rb/H values.
-        g, _ = self.grab_g_function(b_over_h)
-
         if method == TimestepType.HYBRID and self.bhe.soil.has_hourly_ugt:
             raise ValueError(
                 "An hourly undisturbed ground temperature requires the hourly simulation method; "
                 "the hybrid time step method assumes a constant undisturbed ground temperature."
             )
+        if method == TimestepType.HYBRID and self.is_helical:
+            raise ValueError("Helical coils require the hourly simulation method.")
+
+        # Solve for equivalent single U-tube
+        self.bhe_eq = self.bhe.to_single()
+        # Update short time step object with equivalent single u-tube
+        if not self.is_helical:
+            self.bhe_eq.calc_sts_g_functions()
+        # Combine the short and long-term g-functions. The long term g-function
+        # is interpolated for specific B/H and rb/H values.
+        g, _ = self.grab_g_function(b_over_h)
 
         if method == TimestepType.HYBRID:
+            if self.hybrid_load is None:
+                raise ValueError("Hybrid time step loads are not available for this ground heat exchanger.")
             q_dot = self.hybrid_load.load[2:] * 1000.0  # convert to Watts
             time_values = self.hybrid_load.hour[2:]  # convert to seconds
             self.times = time_values
@@ -237,6 +289,8 @@ class GHE:
             t = self.times
             self.loading = q_dot
 
+            if self.is_helical:
+                self._check_helical_g_range(t)
             hp_eft, d_tb = self._simulate_detailed(q_dot, t, g)
         else:
             raise ValueError("Only hybrid or hourly methods available.")

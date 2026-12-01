@@ -2,6 +2,7 @@ from math import cos, pi, sin
 from typing import cast
 
 from ghedesigner.enums import BHType
+from ghedesigner.ghe.helical_g_curve import HelicalGCurve
 from ghedesigner.media import ThermalProperty
 from ghedesigner.utilities import check_arg_bounds
 
@@ -13,6 +14,9 @@ class Pipe(ThermalProperty):
     def __init__(self, pipe_type: BHType, conductivity: float | tuple[float, float], rho_cp: float) -> None:
         super().__init__(conductivity, rho_cp)
         self.type = pipe_type
+        # helical coil only: effective borehole thermal resistance (m-K/W) and single-coil g-function
+        self.rb_star: float | None = None
+        self.helical_g: HelicalGCurve | None = None
 
     @classmethod
     def init_from_dict(cls, pipe_type: BHType, pipe_props: dict) -> "Pipe":
@@ -138,6 +142,32 @@ class Pipe(ThermalProperty):
         r_inner = [inner_pipe_d_in / 2.0, inner_pipe_d_out / 2.0]  # The radii of the inner pipe from in to out
         r_outer = [outer_pipe_d_in / 2.0, outer_pipe_d_out / 2.0]  # The radii of the outer pipe from in to out
         p._finalize((0, 0), r_inner, r_outer, 0, roughness)
+        return p
+
+    @classmethod
+    def init_helical(
+        cls,
+        effective_borehole_resistance: float,
+        g_curve: HelicalGCurve,
+        conductivity: float = 0.0,
+        rho_cp: float = 0.0,
+        inner_diameter: float = 0.0,
+        outer_diameter: float = 0.0,
+        roughness: float = 0.0,
+    ) -> "Pipe":
+        """
+        A shallow helical coil. Its thermal behavior is defined by a user-supplied effective borehole thermal
+        resistance (m-K/W per metre of active length) and an externally computed single-coil g-function; the pipe
+        dimensions are informational only.
+        """
+        if effective_borehole_resistance < 0.0:
+            raise ValueError("Helical effective borehole thermal resistance must be non-negative")
+        if inner_diameter or outer_diameter:
+            check_arg_bounds(inner_diameter, outer_diameter, "inner_diameter", "outer_diameter")
+        p = cls(BHType.HELICAL, conductivity, rho_cp)
+        p._finalize((0.0, 0.0), inner_diameter / 2.0, outer_diameter / 2.0, 0.0, roughness)
+        p.rb_star = effective_borehole_resistance
+        p.helical_g = g_curve
         return p
 
     def _finalize(

@@ -111,9 +111,10 @@ class JsonSerializer:
             obj["ghe_system"]["fluid_convection_coefficient"] = unit(ghe.bhe.h_f, "W/m-K")
 
         # Monthly loads (when hybrid loads are provided)
-        if getattr(ghe, "hybrid_load", None):
+        hybrid_load = getattr(ghe, "hybrid_load", None)
+        if hybrid_load is not None:
             monthly_load_values: list[list[Any]] = []
-            n_months = len(ghe.hybrid_load.monthly_cl) - 1
+            n_months = len(hybrid_load.monthly_cl) - 1
             n_years = int(n_months / 12)
             months = n_years * [
                 "January",
@@ -133,12 +134,12 @@ class JsonSerializer:
                 monthly_load_values.append(
                     [
                         months[i - 1],
-                        ghe.hybrid_load.monthly_hl[i],
-                        ghe.hybrid_load.monthly_cl[i],
-                        ghe.hybrid_load.monthly_peak_hl[i],
-                        ghe.hybrid_load.monthly_peak_hl_duration[i],
-                        ghe.hybrid_load.monthly_peak_cl[i],
-                        ghe.hybrid_load.monthly_peak_cl_duration[i],
+                        hybrid_load.monthly_hl[i],
+                        hybrid_load.monthly_cl[i],
+                        hybrid_load.monthly_peak_hl[i],
+                        hybrid_load.monthly_peak_hl_duration[i],
+                        hybrid_load.monthly_peak_cl[i],
+                        hybrid_load.monthly_peak_cl_duration[i],
                     ]
                 )
             obj["ghe_system"]["glhe_monthly_loads"] = {
