@@ -119,6 +119,24 @@ class TestHourlyUGTSimulation(GHEBaseTest):
         ghe_profile.simulate(TimestepType.HOURLY)
         np.testing.assert_allclose(ghe_profile.hp_eft, ghe_scalar.hp_eft, atol=1e-10)
 
+    def test_hourly_fft_convolution_matches_direct_superposition(self):
+        ghe = self.make_ghe(Soil(self.k_s, self.rho_cp_s, 16.0))
+        ghe.simulate(TimestepType.HOURLY)
+        g, _ = ghe.grab_g_function(ghe.b_spacing / ghe.bhe.borehole.H)
+
+        # direct (loop) evaluation of the temporal superposition for the first 2000 hours
+        n_check = 2000
+        q_b = np.hstack((0.0, np.asarray(ghe.loading)[:n_check] / ghe.nbh))
+        dq = np.diff(q_b)
+        times = np.hstack((0.0, ghe.times[:n_check]))
+        two_pi_k = 2.0 * np.pi * ghe.bhe.soil.k
+        expected = np.empty(n_check)
+        for i in range(1, n_check + 1):
+            elapsed = (times[i] - times[0:i]) * 3600.0
+            expected[i - 1] = (dq[0:i] / ghe.bhe.borehole.H / two_pi_k).dot(g(np.log(elapsed / ghe.bhe_eq.t_s)))
+
+        np.testing.assert_allclose(np.asarray(ghe.dTb)[:n_check], expected, rtol=0.0, atol=1e-9)
+
     def test_hybrid_method_rejects_hourly_ugt(self):
         ghe = self.make_ghe(Soil(self.k_s, self.rho_cp_s, ugt_hourly=sinusoidal_ugt()))
         with pytest.raises(ValueError, match="requires the hourly simulation method"):

@@ -3,6 +3,7 @@ from math import ceil
 import numpy as np
 from pygfunction.boreholes import Borehole
 from scipy.interpolate import interp1d
+from scipy.signal import fftconvolve
 
 from ghedesigner.constants import SEC_IN_HR, TWO_PI, VERSION
 from ghedesigner.enums import BHType, TimestepType
@@ -145,13 +146,23 @@ class GHE:
         m_dot = self.bhe.m_flow_borehole  # (kg/s)
         cp = self.bhe.fluid.cp  # (J/kg.s)
 
-        delta_tb_arr = np.empty(n, dtype=float)
-        for i in range(1, n + 1):
-            # Take the last i elements of the reversed time array
-            _time = time_values[i] - time_values[0:i]
-            g_values = g(np.log((_time * SEC_IN_HR) / ts))
+        scaled_dq = q_dot_b_dt / h / two_pi_k
+        step_sizes = np.diff(time_values)
+        if n > 1 and np.allclose(step_sizes, step_sizes[0], rtol=0.0, atol=1e-9):
+            # Constant time step (e.g. hourly): the superposition sum is a discrete convolution of the load steps
+            # with the g-function sampled at whole multiples of the time step, so it can be evaluated with FFTs.
+            dt = step_sizes[0]
+            kernel = g(np.log((np.arange(1, n + 1) * dt * SEC_IN_HR) / ts))
             # Tb = Tg + (q_dt * g)  (Equation 2.12)
-            delta_tb_arr[i - 1] = (q_dot_b_dt[0:i] / h / two_pi_k).dot(g_values)
+            delta_tb_arr = fftconvolve(scaled_dq, kernel)[:n]
+        else:
+            delta_tb_arr = np.empty(n, dtype=float)
+            for i in range(1, n + 1):
+                # Take the last i elements of the reversed time array
+                _time = time_values[i] - time_values[0:i]
+                g_values = g(np.log((_time * SEC_IN_HR) / ts))
+                # Tb = Tg + (q_dt * g)  (Equation 2.12)
+                delta_tb_arr[i - 1] = scaled_dq[0:i].dot(g_values)
 
         q_b = q_dot_b[1:]
         # Borehole wall temperature; superposition onto the (possibly time-varying) undisturbed temperature
