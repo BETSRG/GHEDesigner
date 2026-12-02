@@ -308,7 +308,8 @@ def read_csv_column(file_path: str | Path, column: int | str, try_convert_to_num
     """
     values = []
 
-    with open(file_path, newline="", encoding="utf-8") as csv_file:
+    # utf-8-sig strips the byte-order mark Excel writes, so the first header name still matches
+    with open(file_path, newline="", encoding="utf-8-sig") as csv_file:
         reader = csv.reader(csv_file)
         header = next(reader)
 

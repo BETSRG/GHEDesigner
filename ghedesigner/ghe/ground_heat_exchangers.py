@@ -276,6 +276,12 @@ class GHE:
             n_months = self.end_month - self.start_month + 1
             n_hours = int(n_months / 12.0 * 8760.0)
             q_dot_list = self.hourly_extraction_ground_loads
+            if (self.is_helical or self.bhe.soil.has_hourly_ugt) and len(q_dot_list) % 8760 != 0:
+                raise ValueError(
+                    f"Hourly loads have {len(q_dot_list)} values; with an hourly undisturbed ground temperature or a "
+                    "helical coil they must cover whole years (a multiple of 8760, starting January 1 at 00:00). "
+                    "A file with both t = 0 and t = 8760 rows has one value too many."
+                )
             # How many times does q need to be repeated?
             n_years = ceil(n_hours / 8760)
             if len(q_dot_list) // 8760 < n_years:

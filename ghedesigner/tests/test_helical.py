@@ -211,7 +211,8 @@ class TestHelicalManager(GHEBaseTest):
     """End-to-end helical workflows through GroundHeatExchanger (input-dictionary driven)."""
 
     def setUp(self):
-        self.out_dir = self.test_outputs_directory / "helical_manager"
+        # one folder per test so parallel workers never rewrite a file another test is reading
+        self.out_dir = self.test_outputs_directory / "helical_manager" / self._testMethodName
         self.out_dir.mkdir(parents=True, exist_ok=True)
         curve = synthetic_g_curve()
         g_path = self.out_dir / "comsol_g.csv"
