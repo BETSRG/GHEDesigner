@@ -79,8 +79,10 @@ class CoaxialPipe(GHEDesignerBoreholeWithMultiplePipes):
         # Find an equivalent single U-tube given a coaxial heat exchanger
         vol_fluid, vol_pipe = self.concentric_tube_volumes()
 
-        resist_conv = self.bhr_borehole.calc_fluid_resist(self.m_flow_borehole, self.soil.ugt)
+        # The outward path runs from the annular fluid through the outer pipe wall.
+        outward_resistance = self.bhr_borehole.calc_fluid_pipe_resist(self.m_flow_borehole, self.soil.ugt)
         resist_pipe = self.bhr_borehole.calc_pipe_cond_resist()
+        resist_conv = outward_resistance - resist_pipe
         preliminary = self.equivalent_single_u_tube(vol_fluid, vol_pipe, resist_conv, resist_pipe, self.pipe.rho_cp)
 
         # Vary grout thermal conductivity to match effective borehole thermal
