@@ -5,6 +5,7 @@ from bhr.borehole import Borehole as BHRBorehole
 from bhr.double_u_borehole import DoubleUTube as BHRDoubleUTube
 from numpy import log, sqrt
 from pygfunction.boreholes import Borehole
+from scipy.optimize import brentq
 
 from ghedesigner.constants import PI, TWO_PI
 from ghedesigner.enums import DoubleUTubeConnType
@@ -90,29 +91,37 @@ class GHEDesignerBoreholeWithMultiplePipes(GHEDesignerBoreholeBase):
         return eq_single_u_tube
 
     def match_effective_borehole_resistance(self, preliminary_new_single_u_tube: SingleUTube) -> SingleUTube:
-        # Find the thermal conductivity that makes the borehole resistances equal
+        tube = preliminary_new_single_u_tube
+        target_resistance = self.calc_effective_borehole_resistance()
 
-        # Define objective function for varying the grout thermal conductivity
-        def objective_resistance(k_g_in: float):
-            # update new tubes grout thermal conductivity and relevant parameters
-            preliminary_new_single_u_tube.grout.k = k_g_in
-            preliminary_new_single_u_tube.init_bhr_borehole()  # bhr only sees the new k once re-initialized
-            # Update Delta-circuit thermal resistances
-            # Initialize stored_coefficients
-            resist_bh_prime = preliminary_new_single_u_tube.calc_effective_borehole_resistance()
-            resist_bh = self.calc_effective_borehole_resistance()
-            return resist_bh - resist_bh_prime
+        def residual(grout_k: float) -> float:
+            tube.grout.k = grout_k
+            tube.init_bhr_borehole()
+            return tube.calc_effective_borehole_resistance() - target_resistance
 
-        # Use Brent Quadratic to find the root
-        # Define a lower and upper for thermal conductivities
-        kg_lower = 1e-02
-        kg_upper = 7.0
-        k_g = solve_root(preliminary_new_single_u_tube.grout.k, objective_resistance, lower=kg_lower, upper=kg_upper)
-        # Ensure the grout thermal conductivity is updated
-        preliminary_new_single_u_tube.grout.k = k_g
-        preliminary_new_single_u_tube.init_bhr_borehole()
+        # Retain the original conductivity if a trial or the fit fails.
+        grout_k = tube.grout.k
+        try:
+            lower, upper = 0.01, 7.0
+            # Numerical search limit for the synthetic grout, in W/(m.K).
+            max_upper = 1e6
+            f_lower, f_upper = residual(lower), residual(upper)
+            while f_lower * f_upper > 0:
+                if upper >= max_upper:
+                    raise ValueError(
+                        f"Cannot bracket the equivalent grout conductivity for a target borehole resistance of "
+                        f"{target_resistance:.6g} m.K/W over 0.01 to {upper:g} W/(m.K) "
+                        f"(source grout conductivity {self.grout.k:g} W/(m.K))."
+                    )
+                lower, f_lower = upper, f_upper
+                upper = min(2 * upper, max_upper)
+                f_upper = residual(upper)
 
-        return preliminary_new_single_u_tube
+            grout_k = brentq(residual, lower, upper, xtol=1e-6, rtol=1e-6)
+        finally:
+            tube.grout.k = grout_k
+            tube.init_bhr_borehole()
+        return tube
 
 
 class MultipleUTube(GHEDesignerBoreholeWithMultiplePipes):
