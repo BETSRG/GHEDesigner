@@ -52,7 +52,7 @@ from ghedesigner.network import (
     component_type_map,
 )
 from ghedesigner.output import columns as csv_columns
-from ghedesigner.utilities import HPmodel, get_loads, load_input_file, validate_nonnegative_loads
+from ghedesigner.utilities import HPmodel, get_building_loads, load_input_file
 
 
 class DynamicAggregator:
@@ -1339,13 +1339,14 @@ class Building(BaseSimComp):
         self.loop_config = loop_config
         self.network_type = network_type
         self.matrix_rows = 2 if loop_config == CentralLoopType.TWOPIPE else 1
-        self.heating_exists = bool("heating_load_source" in bldg_data)
-        self.cooling_exists = bool("cooling_load_source" in bldg_data)
+        combined_source = bldg_data.get("total_load_source")
+        heating_source = bldg_data.get("heating_load_source", combined_source)
+        cooling_source = bldg_data.get("cooling_load_source", combined_source)
+        self.heating_exists = heating_source is not None
+        self.cooling_exists = cooling_source is not None
         self.num_timesteps = num_timesteps
         self.sim_years = num_timesteps // HOURS_IN_YEAR
 
-        self.htg_vals: np.ndarray = np.zeros(self.num_timesteps, dtype=float)
-        self.clg_vals: np.ndarray = np.zeros(self.num_timesteps, dtype=float)
         if "maximum_entering_fluid_temperature_c" in bldg_data and "minimum_entering_fluid_temperature_c" in bldg_data:
             self.max_eft = bldg_data["maximum_entering_fluid_temperature_c"]
             self.min_eft = bldg_data["minimum_entering_fluid_temperature_c"]
@@ -1360,15 +1361,15 @@ class Building(BaseSimComp):
         self.heating_fixed_pump_efficiency: float | None = None
         self.hp_htg: HPmodel
         self.heating_mode = 0
-        if self.heating_exists:
-            if self.constant_cop and "heat_pump_cop" in bldg_data["heating_load_source"]:
-                self.heating_fixed_cop = bldg_data["heating_load_source"]["heat_pump_cop"]
-                self.heating_fixed_pressure_drop = bldg_data["heating_load_source"].get("design_pressure_drop_pa")
-                self.heating_fixed_pump_efficiency = bldg_data["heating_load_source"].get("pump_efficiency_fraction")
+        if heating_source is not None:
+            if self.constant_cop and "heat_pump_cop" in heating_source:
+                self.heating_fixed_cop = heating_source["heat_pump_cop"]
+                self.heating_fixed_pressure_drop = heating_source.get("design_pressure_drop_pa")
+                self.heating_fixed_pump_efficiency = heating_source.get("pump_efficiency_fraction")
                 self.heating_mode = 1
                 self.heating_cp_offset_reciprocal = None
             else:
-                hp_htg_name = bldg_data["heating_load_source"]["heat_pump_id"]
+                hp_htg_name = heating_source["heat_pump_id"]
                 hp_htg_data = hp_data[hp_htg_name]
                 self.hp_htg = HPmodel(hp_htg_name, hp_htg_data, tg)
                 self.heating_mode = 2
@@ -1393,15 +1394,15 @@ class Building(BaseSimComp):
         self.cooling_fixed_pump_efficiency: float | None = None
         self.hp_clg: HPmodel
         self.cooling_mode = 0
-        if self.cooling_exists:
-            if self.constant_cop and "heat_pump_cop" in bldg_data["cooling_load_source"]:
-                self.cooling_fixed_cop = bldg_data["cooling_load_source"]["heat_pump_cop"]
-                self.cooling_fixed_pressure_drop = bldg_data["cooling_load_source"].get("design_pressure_drop_pa")
-                self.cooling_fixed_pump_efficiency = bldg_data["cooling_load_source"].get("pump_efficiency_fraction")
+        if cooling_source is not None:
+            if self.constant_cop and "heat_pump_cop" in cooling_source:
+                self.cooling_fixed_cop = cooling_source["heat_pump_cop"]
+                self.cooling_fixed_pressure_drop = cooling_source.get("design_pressure_drop_pa")
+                self.cooling_fixed_pump_efficiency = cooling_source.get("pump_efficiency_fraction")
                 self.cooling_mode = 1
                 self.cooling_cp_offset_reciprocal = None
             else:
-                hp_clg_name = bldg_data["cooling_load_source"]["heat_pump_id"]
+                hp_clg_name = cooling_source["heat_pump_id"]
                 hp_clg_data = hp_data[hp_clg_name]
                 self.hp_clg = HPmodel(hp_clg_name, hp_clg_data, tg)
                 self.cooling_mode = 2
@@ -1422,25 +1423,9 @@ class Building(BaseSimComp):
                 self.cooling_m_flow_single_hp = self.hp_clg.m_flow_single_hp
 
         if load_method in ("hourly", "load_aggregation_hourly"):
-            if self.heating_exists:
-                one_yr_htg_vals = validate_nonnegative_loads(
-                    get_loads(self.name + "_htg", SimCompType.HEAT_PUMP.name, bldg_data["heating_load_source"]),
-                    "heating",
-                    self.name,
-                )
-                hourly_htg = np.tile(one_yr_htg_vals, self.sim_years)
-                self.htg_vals = hourly_htg
-                # self.htg_vals = np.insert(hourly_htg, 0, 0.0)
-
-            if self.cooling_exists:
-                one_yr_clg_vals = validate_nonnegative_loads(
-                    get_loads(self.name + "_clg", SimCompType.HEAT_PUMP.name, bldg_data["cooling_load_source"]),
-                    "cooling",
-                    self.name,
-                )
-                hourly_clg = np.tile(one_yr_clg_vals, self.sim_years)
-                self.clg_vals = hourly_clg
-                # self.clg_vals = np.insert(hourly_clg, 0, 0.0)
+            heating, cooling = get_building_loads(bldg_id, bldg_data)
+            self.htg_vals = np.tile(heating, self.sim_years)
+            self.clg_vals = np.tile(cooling, self.sim_years)
 
         elif load_method == "hybrid":
             if external_loads is None:
