@@ -40,6 +40,7 @@ from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Soil
 from ghedesigner.utilities import HPmodel, get_loads, load_input_file
 
+from ghedesigner.ghe.gfunction import MODELICA_G_FILES
 
 class DynamicAggregator:
     """
@@ -430,7 +431,7 @@ class CoupledHorizontalPipe(BaseSimComp):
         q_prime_odd_interp,
         beta: float,
         ugt_avg: float,
-        ugt_amp1: float,df
+        ugt_amp1: float,
         ugt_phase1: float,
         ugt_amp2: float,
         ugt_phase2: float,
@@ -1062,26 +1063,26 @@ class GHX(BaseSimComp):
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
         self.gfunction_evals = self.g(self.dim_less_time)
 
-        # # Debugging: save the g-function evaluated at simulation time points
-        # gfunction_time_hr = (
-        #         np.exp(self.dim_less_time)
-        #         * self.ts
-        #         / SEC_IN_HR
-        # )
-        #
-        # gfunction_debug_data = pd.DataFrame(
-        #     {
-        #         "Time [hr]": gfunction_time_hr,
-        #         "ln(t/ts)": self.dim_less_time,
-        #         "g-function": self.gfunction_evals,
-        #     }
-        # )
-        #
-        # gfunction_debug_data.to_csv(
-        #     f"gfunction_{self.name}.csv",
-        #     index=False,
-        #     float_format="%0.8f",
-        # )
+        # Debugging: save the g-function evaluated at simulation time points
+        gfunction_time_hr = (
+                np.exp(self.dim_less_time)
+                * self.ts
+                / SEC_IN_HR
+        )
+
+        gfunction_debug_data = pd.DataFrame(
+            {
+                "Time [hr]": gfunction_time_hr,
+                "ln(t/ts)": self.dim_less_time,
+                "g-function": self.gfunction_evals,
+            }
+        )
+
+        gfunction_debug_data.to_csv(
+            f"gfunction_{self.name}.csv",
+            index=False,
+            float_format="%0.8f",
+        )
 
         step_dim_less_time = np.log(self.time_differences / (self.ts / SEC_IN_HR))
         self.step_gfunction_evals = self.g(step_dim_less_time)
@@ -1483,12 +1484,12 @@ class Building(BaseSimComp):
         rtf_htg = htg_val / cap_htg if cap_htg != 0 else 0.0
         rtf_clg = clg_val / cap_clg if cap_clg != 0 else 0.0
 
-        # # overwrite with constant mass flow rate
-        # mass_flow_bldg = 23.03
-        # self.m_flow[idx_timestep] = mass_flow_bldg
-
-        mass_flow_bldg = (rtf_htg + rtf_clg) * m_single_hp
+        # overwrite with constant mass flow rate
+        mass_flow_bldg = self.nominal_flow
         self.m_flow[idx_timestep] = mass_flow_bldg
+
+        # mass_flow_bldg = (rtf_htg + rtf_clg) * m_single_hp
+        # self.m_flow[idx_timestep] = mass_flow_bldg
         return mass_flow_bldg
 
     def calc_r1_r2(self, t_in, idx_timestep):
@@ -1739,7 +1740,7 @@ class GHEHPSystem:
         self.loop_pump_efficiency = json_data["central_loop"]["pump_efficiency"]
         self.loop_length = json_data["central_loop"]["loop_length"]
         self.loop_design_pressure_loss_per_meter = json_data["central_loop"]["design_pressure_loss_per_meter"]
-
+        self.loop_nominal_flow = json_data["central_loop"]["nominal_flow"]
         self.delta_P_ref_ghe = json_data["pressure_drop"]["delta_P_ref_ghe"]
         self.ghe_cp_efficiency = json_data["efficiency"]["ghe_cp_efficiency"]
 
@@ -2845,13 +2846,21 @@ class GHEHPSystem:
                 )
         print(f"\n--- Solver finished in {time.perf_counter() - t_start:.2f} seconds! ---")
 
+    # def calc_energy(self):
+    #     self.pump_power_loop = (
+    #         self.m_flow_loop
+    #         / (self.fluid.rho * self.loop_pump_efficiency)
+    #         * self.loop_design_pressure_loss_per_meter
+    #         * self.loop_length
+    #     )
+
     def calc_energy(self):
-        self.pump_power_loop = (
-            self.m_flow_loop
-            / (self.fluid.rho * self.loop_pump_efficiency)
-            * self.loop_design_pressure_loss_per_meter
-            * self.loop_length
-        )
+        mass_flow = np.abs(self.m_flow_loop)
+        mass_flow_ref = self.loop_nominal_flow
+        delta_p_ref = (self.loop_design_pressure_loss_per_meter * self.loop_length)
+        delta_p_loop = (mass_flow / mass_flow_ref) ** 2 * delta_p_ref
+        print(delta_p_loop, mass_flow_ref, delta_p_ref)
+        self.pump_power_loop = (delta_p_loop * mass_flow / (self.fluid.rho * self.loop_pump_efficiency))
 
     def calc_ghe_energy(self):
         for this_comp in self.components:
