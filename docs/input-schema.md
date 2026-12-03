@@ -96,6 +96,8 @@ A building contains one of these load arrangements:
 
 Separate heating and cooling series must contain non-negative values. For a signed `total_load_source` or direct GHE
 `loads`, positive values represent heating or heat extraction and negative values represent cooling or heat rejection.
+District simulations split a signed building load into heating and cooling before hourly simulation or hybrid aggregation.
+The combined source's heat pump parameters, including any fixed-COP pump inputs, apply to both modes.
 
 Optional building temperature fields are `minimum_entering_fluid_temperature_c`,
 `maximum_entering_fluid_temperature_c`, `heating_cop_evaluation_temperature_c`, and
@@ -207,6 +209,10 @@ District CSV output identifies physical component pumps by component name. Build
 `Aggregate Building Pump Mass Flow Rate [kg/s]`, `Total Building Pump Power [W]`, `Total GHE Pump Power [W]`, and
 `Total Network Pump Power [W]`. The total network pump power is the sum of building, GHE, and distribution-pump power;
 two-pipe systems omit the distribution-pump columns because they do not have a distribution-pump branch.
+
+In a two-pipe network, each building pump supplies the head required by the supply and return mains and the active
+GHE branches' configured hydraulic losses. When several GHEs operate at prescribed flows, the highest-loss path sets
+the required head. The calculation assumes hydraulic balancing absorbs the excess head on lower-loss paths.
 
 When `parametric_study` is present, it explicitly requires `study_type` and
 `ground_heat_exchanger_ids_to_modify`. Parameter value specifications also require `parameter_range` to distinguish

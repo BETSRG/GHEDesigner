@@ -11,7 +11,7 @@ import pytest
 from jsonschema.exceptions import ValidationError
 from pandas.testing import assert_frame_equal
 
-from ghedesigner.constants import TWO_PI
+from ghedesigner.constants import HOURS_IN_YEAR, SIMULATION_OPERATING_TEMPERATURE_DIFFERENCE, TWO_PI
 from ghedesigner.district_system import (
     GHX,
     CoupledHorizontalPipe,
@@ -554,6 +554,37 @@ class TestDistrictSys(GHEBaseTest):
         np.testing.assert_array_equal(building.power_circ_pump, 0.0)
         np.testing.assert_allclose(building.pressure_loss[:3], [10_000.0, 30_000.0, 30_000.0])
 
+    def test_combined_load_drives_fixed_cop_building_pump(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+        data = load_input_file(path)
+        data["simulation_control"]["constant_cop"] = True
+        signed_load = np.tile([10_000.0, -5_000.0, 0.0], HOURS_IN_YEAR // 3)
+        data["buildings"]["building1"] = {
+            "total_load_source": {
+                "heat_transfer_rate_values_w": signed_load.tolist(),
+                "value_units": "W",
+                "heat_pump_cop": 4.0,
+                "design_pressure_drop_pa": 25_000.0,
+                "pump_efficiency_fraction": 0.5,
+            }
+        }
+        system = GHEHPSystem(path, initialization_dict=data)
+        system.size_and_simulate()
+        building = system.buildings[0]
+        building.calc_energy()
+        expected_flow = np.abs(signed_load) / (system.fluid.cp * SIMULATION_OPERATING_TEMPERATURE_DIFFERENCE)
+        np.testing.assert_array_equal(building.q_net, signed_load)
+        np.testing.assert_allclose(building.m_flow, expected_flow)
+        np.testing.assert_allclose(building.power_circ_pump, expected_flow * 25_000.0 / (system.fluid.rho * 0.5))
+        np.testing.assert_allclose(building.power_hp_tot, np.abs(signed_load) / 4.0)
+
+        processor = ProcessLoads()
+        processor.read_hp_load_from_json(data)
+        zone = processor.zones[0]
+        np.testing.assert_array_equal(zone.q_htg_1yr, np.maximum(signed_load, 0.0))
+        np.testing.assert_array_equal(zone.q_clg_1yr, np.maximum(-signed_load, 0.0))
+        assert zone.COP_htg == zone.COP_clg == 4.0
+
     def test_fixed_cop_building_pump_energy_is_included_with_hybrid_timesteps(self):
         def simulate_hybrid(data: dict) -> GHEHPSystem:
             data["simulation_control"]["load_method"] = "hybrid"
@@ -856,6 +887,35 @@ class TestDistrictSys(GHEBaseTest):
         np.testing.assert_allclose(output["Network: Total Building Pump Power [W]"], expected_power)
         np.testing.assert_allclose(output["Network: Total GHE Pump Power [W]"], 0.0)
         np.testing.assert_allclose(output["Network: Total Network Pump Power [W]"], expected_power)
+
+    def test_two_pipe_pump_power_covers_supply_and_return_losses(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+        data = load_input_file(path)
+        network = data["network"]
+        network["type"] = "two_pipe"
+        network["segments"].pop()
+        network["pumps"].pop(network.pop("distribution_pump")["pump_id"])
+        network.pop("mass_flow_control")
+        data["ground_heat_exchangers"]["ghe1"].pop("circulation_pump")
+        data["heat_pumps"]["hp1"]["design_pressure_drop_pa"] = 0.0
+
+        system = GHEHPSystem(path, initialization_dict=data)
+        system.size_and_simulate()
+        with TemporaryDirectory() as tmp_dir:
+            output_path = Path(tmp_dir) / "two_pipe.csv"
+            system.create_output(output_path)
+            output = pd.read_csv(output_path)
+
+        flow = system.buildings[0].m_flow
+        assert np.max(flow) > 0.0
+        supply = system.network_graph.branches["network_segment_1_supply"]
+        # Both pipes have the same geometry and carry the full building flow.
+        pipe_loss = np.array([supply.passive_pressure_drop(m, system.fluid.rho, system.fluid.mu) for m in flow])
+        efficiency = network["pumps"][network["component_pumps"]["building1"]]["wire_to_water_efficiency_fraction"]
+        expected = flow * 2.0 * pipe_loss / (system.fluid.rho * efficiency)
+        np.testing.assert_allclose(output["building1: Pump Power [W]"], expected, atol=5e-5)
+        np.testing.assert_allclose(output["Network: Total Network Pump Power [W]"], expected, atol=5e-5)
+        np.testing.assert_allclose(system.pump_power_loop, expected)
 
     def test_hybrid_reference_properties_follow_topology_not_ghe_key_order(self):
         source_path = self.demos_path / "Network_Sizing_3GHE_6HP_BUPCRS.json"

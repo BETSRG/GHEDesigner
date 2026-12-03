@@ -3,13 +3,13 @@ from copy import deepcopy
 import numpy as np
 import pandas as pd
 
-from ghedesigner.enums import BHType, SimCompType
+from ghedesigner.enums import BHType
 from ghedesigner.ghe.boreholes.core import Borehole
 from ghedesigner.ghe.boreholes.factory import get_bhe_object
 from ghedesigner.ghe.ground_loads import HybridLoad
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
-from ghedesigner.utilities import HPmodel, get_loads, validate_nonnegative_loads
+from ghedesigner.utilities import HPmodel, get_building_loads
 
 MIN_HYBRID_TIMESTEP_HOURS = 1.0
 
@@ -257,43 +257,15 @@ class ProcessLoads:
             zone = Zone()
             zone.name = bldg_id
 
-            if "heating_load_source" in bldg_data:
-                heating_load = bldg_data["heating_load_source"]
-                zone.q_htg_1yr = validate_nonnegative_loads(
-                    get_loads(
-                        heating_load.get("heat_pump_id", f"{bldg_id}_heating"),
-                        SimCompType.HEAT_PUMP.name,
-                        heating_load,
-                    ),
-                    "heating",
-                    bldg_id,
-                )
+            zone.q_htg_1yr, zone.q_clg_1yr = get_building_loads(bldg_id, bldg_data)
+            combined_source = bldg_data.get("total_load_source", {})
+            heating_source = bldg_data.get("heating_load_source", combined_source)
+            cooling_source = bldg_data.get("cooling_load_source", combined_source)
 
-            if "cooling_load_source" in bldg_data:
-                cooling_load = bldg_data["cooling_load_source"]
-                zone.q_clg_1yr = validate_nonnegative_loads(
-                    get_loads(
-                        cooling_load.get("heat_pump_id", f"{bldg_id}_cooling"),
-                        SimCompType.HEAT_PUMP.name,
-                        cooling_load,
-                    ),
-                    "cooling",
-                    bldg_id,
-                )
-
-            if zone.q_htg_1yr is None and zone.q_clg_1yr is None:
-                raise ValueError(f"Building '{bldg_id}' has no heating or cooling load.")
-
-            if zone.q_htg_1yr is None:
-                zone.q_htg_1yr = np.zeros_like(zone.q_clg_1yr)
-
-            if zone.q_clg_1yr is None:
-                zone.q_clg_1yr = np.zeros_like(zone.q_htg_1yr)
-
-            if "heating_load_source" in bldg_data and "heat_pump_cop" in bldg_data["heating_load_source"]:
-                zone.COP_htg = float(bldg_data["heating_load_source"]["heat_pump_cop"])
-            elif "heating_load_source" in bldg_data and "heat_pump_id" in bldg_data["heating_load_source"]:
-                hp_htg_name = bldg_data["heating_load_source"]["heat_pump_id"]
+            if "heat_pump_cop" in heating_source:
+                zone.COP_htg = float(heating_source["heat_pump_cop"])
+            elif "heat_pump_id" in heating_source:
+                hp_htg_name = heating_source["heat_pump_id"]
                 hp_htg_data = self.hp_data[hp_htg_name]
                 hp_htg = HPmodel(hp_htg_name, hp_htg_data, self.soil.ugt)
                 heating_temp = bldg_data.get("heating_cop_evaluation_temperature_c", self.soil.ugt)
@@ -304,10 +276,10 @@ class ProcessLoads:
             else:
                 zone.COP_htg = 1.0  # assigning harmless value
 
-            if "cooling_load_source" in bldg_data and "heat_pump_cop" in bldg_data["cooling_load_source"]:
-                zone.COP_clg = float(bldg_data["cooling_load_source"]["heat_pump_cop"])
-            elif "cooling_load_source" in bldg_data and "heat_pump_id" in bldg_data["cooling_load_source"]:
-                hp_clg_name = bldg_data["cooling_load_source"]["heat_pump_id"]
+            if "heat_pump_cop" in cooling_source:
+                zone.COP_clg = float(cooling_source["heat_pump_cop"])
+            elif "heat_pump_id" in cooling_source:
+                hp_clg_name = cooling_source["heat_pump_id"]
                 hp_clg_data = self.hp_data[hp_clg_name]
                 hp_clg = HPmodel(hp_clg_name, hp_clg_data, self.soil.ugt)
                 cooling_temp = bldg_data.get("cooling_cop_evaluation_temperature_c", self.soil.ugt)
