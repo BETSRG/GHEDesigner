@@ -105,6 +105,7 @@ class NetworkGraph:
     nodes: dict[str, NetworkNode]
     branches: dict[str, NetworkBranch]
     pumps: dict[str, PumpModel]
+    two_pipe_segments: list[tuple[NetworkBranch, NetworkBranch]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         for branch in self.branches.values():
@@ -235,16 +236,68 @@ class NetworkGraph:
         branch_flows = {branch_id: float(value) for branch_id, value in prescribed_flows.items()}
         branch_flows.update({branch.id: float(solved_flows[index]) for index, branch in enumerate(unknown_branches)})
 
-        # Recover a diagnostic pressure field only after the flows are fixed.
-        # This least-squares post-process cannot alter branch flow.
+        if self.two_pipe_segments:
+            node_pressures = self._two_pipe_pressures(branch_flows, density, dynamic_viscosity)
+        else:
+            node_pressures = self._recover_pressures(
+                branch_flows, density, dynamic_viscosity, reference_node, node_index
+            )
+
+        for branch in self.branches.values():
+            branch.mass_flow = branch_flows[branch.id]
+            branch.pressure_difference = node_pressures[branch.node_a] - node_pressures[branch.node_b]
+            branch.pump_power = 0.0
+            if branch.pump_id is None:
+                continue
+            pump = self.pumps[branch.pump_id]
+            flow_direction = float(np.sign(branch.mass_flow))
+            required_pressure_rise = max(0.0, -flow_direction * branch.pressure_difference)
+            hydraulic_power = abs(branch.mass_flow) * required_pressure_rise / density
+            branch.pump_power = hydraulic_power / pump.wire_to_water_efficiency
+
+        return HydraulicSolution(node_pressures, branch_flows)
+
+    def _two_pipe_pressures(
+        self, branch_flows: dict[str, float], density: float, dynamic_viscosity: float
+    ) -> dict[str, float]:
+        """Recover main pressures for the prescribed GHE flow split, assuming balanced field branches."""
+        first_supply, first_return = self.two_pipe_segments[0]
+        supply_pressures = {first_supply.node_a: 0.0}
+        return_pressures = {first_return.node_b: 0.0}
+        for supply, return_pipe in self.two_pipe_segments:
+            supply_drop = supply.passive_pressure_drop(branch_flows[supply.id], density, dynamic_viscosity)
+            return_drop = return_pipe.passive_pressure_drop(branch_flows[return_pipe.id], density, dynamic_viscosity)
+            supply_pressures[supply.node_b] = supply_pressures[supply.node_a] - supply_drop
+            return_pressures[return_pipe.node_a] = return_pressures[return_pipe.node_b] + return_drop
+
+        # Each active GHE flows from return to supply. The limiting field sets
+        # the minimum return-main pressure; balancing takes up excess head at the others.
+        return_offset = max(
+            (
+                supply_pressures[ghe.node_b]
+                + ghe.passive_pressure_drop(branch_flows[ghe.id], density, dynamic_viscosity)
+                - return_pressures[ghe.node_a]
+                for ghe in self.branches.values()
+                if ghe.branch_type == BranchType.GROUND_HEAT_EXCHANGER and branch_flows[ghe.id] > FLOW_TOLERANCE
+            ),
+            default=0.0,
+        )
+        return supply_pressures | {node: pressure + return_offset for node, pressure in return_pressures.items()}
+
+    def _recover_pressures(
+        self,
+        branch_flows: dict[str, float],
+        density: float,
+        dynamic_viscosity: float,
+        reference_node: str,
+        pressure_index: dict[str, int],
+    ) -> dict[str, float]:
         pressure_matrix_rows: list[np.ndarray] = []
         pressure_rhs: list[float] = []
-        pressure_nodes = balance_nodes
-        pressure_index = {node_id: index for index, node_id in enumerate(pressure_nodes)}
         for branch in self.branches.values():
-            if branch.hydraulic_type == HydraulicType.PUMP:
+            if branch.hydraulic_type != HydraulicType.PASSIVE:
                 continue
-            row = np.zeros(len(pressure_nodes), dtype=float)
+            row = np.zeros(len(pressure_index), dtype=float)
             if branch.node_a != reference_node:
                 row[pressure_index[branch.node_a]] = 1.0
             if branch.node_b != reference_node:
@@ -268,24 +321,9 @@ class NetworkGraph:
             )
             node_pressures.update({node_id: float(pressure_values[index]) for node_id, index in pressure_index.items()})
         else:
-            node_pressures.update(dict.fromkeys(pressure_nodes, 0.0))
+            node_pressures.update(dict.fromkeys(pressure_index, 0.0))
 
-        for branch in self.branches.values():
-            branch.mass_flow = branch_flows[branch.id]
-            branch.pressure_difference = node_pressures[branch.node_a] - node_pressures[branch.node_b]
-            branch.pump_power = 0.0
-            if branch.pump_id is None:
-                continue
-            pump = self.pumps[branch.pump_id]
-            flow_direction = float(np.sign(branch.mass_flow))
-            required_pressure_rise = max(
-                0.0,
-                flow_direction * (node_pressures[branch.node_b] - node_pressures[branch.node_a]),
-            )
-            hydraulic_power = abs(branch.mass_flow) * required_pressure_rise / density
-            branch.pump_power = hydraulic_power / pump.wire_to_water_efficiency
-
-        return HydraulicSolution(node_pressures, branch_flows)
+        return node_pressures
 
     def incoming_branches(self, node_id: str, tolerance: float = FLOW_TOLERANCE) -> list[NetworkBranch]:
         incoming: list[NetworkBranch] = []
@@ -456,6 +494,7 @@ def _compile_compact_network(
             f"expected {expected_pairs}, received {actual_pairs}."
         )
 
+    two_pipe_segments = []
     for segment in segment_lookup.values():
         from_component = segment["from_component_id"]
         to_component = segment["to_component_id"]
@@ -495,6 +534,8 @@ def _compile_compact_network(
                 minor_loss_coefficient=float(segment["minor_loss_coefficient"]),
                 thermal_model_id=thermal_model_id,
             )
+        if network_type == NetworkType.TWO_PIPE:
+            two_pipe_segments.append((branches[f"{segment['id']}_supply"], branches[f"{segment['id']}_return"]))
 
     if network_type == NetworkType.ONE_PIPE:
         pump_data = network_data["distribution_pump"]
@@ -506,7 +547,7 @@ def _compile_compact_network(
             **_hydraulic_fields({"hydraulics": pump_data}),
         )
 
-    graph = NetworkGraph(nodes, branches, _pump_models(network_data))
+    graph = NetworkGraph(nodes, branches, _pump_models(network_data), two_pipe_segments)
     graph.validate()
     return graph
 
