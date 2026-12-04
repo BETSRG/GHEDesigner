@@ -1634,19 +1634,57 @@ class Building(BaseSimComp):
                 )
 
 
-class ElectricBoiler(BaseSimComp):
-    def __init__(self):
+class ElectricBoiler:
+    MATRIX_ROWS = 2
+    TOPOLOGY_TYPE = "ELECTRIC_BOILER"
+
+    def __init__(self, boiler_id, data, num_timesteps, tg):
+        self.comp_type = SimCompType.ELECTRIC_BOILER
+        self.name = boiler_id
         self.capacity = None
         self.nominal_flow = None
         self.efficiency = None
+        self.matrix_size = None
+        self.row_index = None
+        self.cp = None
+        self.downstream_index = None
 
-    def generate_matrix(self):
-        row1 = np.zeros(self.matrix_size)
-        row2 = np.zeros(self.matrix_size)
+        self.capacity = float(data["capacity"])
+        self.nominal_flow = float(data["nominal_flow"])
+        self.efficiency = float(data["efficiency"])
+        self.set_point = float(data["set_point"])
 
+        self.t_in = np.full(num_timesteps, tg, dtype=float)
+        self.t_out = np.full(num_timesteps, tg, dtype=float)
+        self.t_loop = np.full(num_timesteps, tg, dtype=float)
+        self.operating = np.zeros(num_timesteps, dtype=bool)
+        self.m_flow = np.zeros(num_timesteps)
+        self.q_boiler = np.zeros(num_timesteps)
+        self.power_electric = np.zeros(num_timesteps)
 
+    def generate_matrix(self, m_loop):
+        row1 = np.zeros(self.matrix_size, dtype=float)
+        row2 = np.zeros(self.matrix_size, dtype=float)
 
+        row1[self.row_index] = self.nominal_flow * self.cp
+        row1[self.row_index + 1] = - self.nominal_flow * self.cp
 
+        row2[self.row_index] = (m_loop - self.nominal_flow) * self.cp
+        row2[self.row_index + 1] = self.nominal_flow * self.cp
+        row2[self.downstream_index] = - m_loop * self.cp
+
+        rhs1, rhs2 = self.capacity * self.efficiency, 0
+
+        rows = [row1, row2]
+        rhs = [rhs1, rhs2]
+
+    def update_post_solve(self, x_vector, idx_timestep):
+        self.t_in[idx_timestep] = x_vector[self.row_index]
+        self.t_out[idx_timestep] = x_vector[self.row_index + 1]
+        self.t_loop[idx_timestep] = x_vector[self.downstream_index]
+
+    def calc_energy(self):
+        self.power_electric = self.q_boiler / self.efficiency
 
 
 class GHEHPSystem:
@@ -1741,6 +1779,7 @@ class GHEHPSystem:
         ghe_data = json_data.get("ground_heat_exchanger", {})
         soil_data = json_data["soil"]
         hx_data = json_data.get("source_sink_heat_exchanger", {})
+        boiler_data = json_data.get("electric_boiler", {})
 
         horiz_data = json_data.get("horizontal_piping", {})
         ugt_data = soil_data.get("ground_temperature_model", {})
@@ -1815,6 +1854,7 @@ class GHEHPSystem:
         hx_names = get_comp_names(topology_data, hx_data, SimCompType.SOURCE_SINK_HEAT_EXCHANGER)
         isolated_names = get_comp_names(topology_data, horiz_data, SimCompType.ISOLATED_HORIZONTAL_PIPE)
         coupled_names = get_comp_names(topology_data, horiz_data, SimCompType.COUPLED_HORIZONTAL_PIPE)
+        boiler_names = get_comp_names(topology_data, boiler_data, SimCompType.ELECTRIC_BOILER)
 
         # get needed buildings
         buildings = []
@@ -2064,6 +2104,12 @@ class GHEHPSystem:
         # Flatten into the master horizontal list
         horizontal_pipes = isolated_pipes + list(coupled_pipes_dict.values())
 
+        boilers = {
+            name.upper(): ElectricBoiler(name, data, self.num_timesteps, tg)
+            for name, data in boiler_data.items()
+            if name.upper() in boiler_names
+        }
+
         # Update MATRIX_ROWS handling
         if self.loop_config == CentralLoopType.ONEPIPE:
             Building.MATRIX_ROWS = 1
@@ -2075,6 +2121,7 @@ class GHEHPSystem:
             ghx_matrix_rows * self.num_ghx
             + Building.MATRIX_ROWS * self.num_buildings
             + SourceSinkHeatExchanger.MATRIX_ROWS * self.num_heat_exchangers
+            + ElectricBoiler.MATRIX_ROWS * len(boilers)
             + sum(pipe.matrix_rows for pipe in horizontal_pipes)
         )
 
@@ -2109,6 +2156,8 @@ class GHEHPSystem:
                 comp = get_hx(v["name"])
                 if comp is not None:
                     self.components.append(comp)
+            elif SimCompType[comp_type.upper()] == SimCompType.ELECTRIC_BOILER:
+                self.components.append(boilers[v["name"].upper()])
             elif SimCompType[comp_type.upper()] in (
                 SimCompType.ISOLATED_HORIZONTAL_PIPE,
                 SimCompType.COUPLED_HORIZONTAL_PIPE,
@@ -2693,7 +2742,7 @@ class GHEHPSystem:
             if this_comp.comp_type == SimCompType.GROUND_HEAT_EXCHANGER:
                 this_comp.split_ratio = this_comp.nbh / self.nbh_total
                 average_ugt += this_comp.ghe_manager.soil.ugt * this_comp.nbh / self.nbh_total
-            elif this_comp.comp_type == SimCompType.SOURCE_SINK_HEAT_EXCHANGER:
+            elif this_comp.comp_type in (SimCompType.SOURCE_SINK_HEAT_EXCHANGER,SimCompType.ELECTRIC_BOILER):
                 this_comp.cp = self.cp
             elif this_comp.comp_type == SimCompType.BUILDING:
                 this_comp.update_cp(self.cp)
@@ -2853,6 +2902,16 @@ class GHEHPSystem:
                 output_columns[f"{this_comp.name}:Q [W]"] = (
                     this_comp.operating * self.m_flow_loop * self.fluid.cp * (this_comp.t_out - this_comp.t_in)
                 )
+
+        for comp in self.components:
+            if comp.comp_type == SimCompType.ELECTRIC_BOILER:
+                output_columns[f"{comp.name}:EFT [C]"] = comp.t_in
+                output_columns[f"{comp.name}:ExFT [C]"] = comp.t_out
+                output_columns[f"{comp.name}:Loop Temperature [C]"] = comp.t_loop
+                output_columns[f"{comp.name}:Operating [T/F]"] = comp.operating
+                output_columns[f"{comp.name}:M_flow [kg/s]"] = comp.m_flow
+                output_columns[f"{comp.name}:Q [W]"] = comp.q_boiler
+                output_columns[f"{comp.name}:P_electric [W]"] = comp.power_electric
 
         for this_comp in self.components:
             if this_comp.comp_type in (SimCompType.ISOLATED_HORIZONTAL_PIPE, SimCompType.COUPLED_HORIZONTAL_PIPE):
