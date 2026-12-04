@@ -1017,14 +1017,14 @@ class GHX(BaseSimComp):
         self.g, _ = ghe_object.grab_g_function(b_over_h)
         self.ts = ghe_object.bhe_eq.t_s
         self.bh_effective_resist = ghe_object.bhe.calc_effective_borehole_resistance()
-        print(self.bh_effective_resist)
+        # print(self.bh_effective_resist)
 
        # Printing borehole thermal resistance
-        rb_local = ghe_object.bhe.bhr_borehole._bh.calc_local_bh_resistance(
-            ghe_object.bhe.m_flow_borehole,
-            ghe_object.bhe.init_temp,
-        )
-        print(f"Local borehole thermal resistance R_b = {rb_local:.6f} m·K/W")
+       #  rb_local = ghe_object.bhe.bhr_borehole._bh.calc_local_bh_resistance(
+       #      ghe_object.bhe.m_flow_borehole,
+       #      ghe_object.bhe.init_temp,
+       #  )
+       #  print(f"Local borehole thermal resistance R_b = {rb_local:.6f} m·K/W")
 
         self.dq = np.zeros(self.num_timesteps, dtype=float)
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
@@ -1421,11 +1421,11 @@ class Building(BaseSimComp):
         rtf_clg = clg_val / cap_clg if cap_clg != 0 else 0.0
 
         # overwrite with constant mass flow rate
-        mass_flow_bldg = 23.03
-        self.m_flow[idx_timestep] = mass_flow_bldg
-
-        # mass_flow_bldg = (rtf_htg + rtf_clg) * m_single_hp
+        # mass_flow_bldg = 23.03
         # self.m_flow[idx_timestep] = mass_flow_bldg
+
+        mass_flow_bldg = (rtf_htg + rtf_clg) * m_single_hp
+        self.m_flow[idx_timestep] = mass_flow_bldg
         return mass_flow_bldg
 
     def calc_r1_r2(self, t_in, idx_timestep):
@@ -1632,6 +1632,21 @@ class Building(BaseSimComp):
                 self.power_circ_pump = (
                     self.m_flow / (self.fluid.rho * self.hp_clg.pump_efficiency) * self.hp_clg.design_pressure_loss
                 )
+
+
+class ElectricBoiler(BaseSimComp):
+    def __init__(self):
+        self.capacity = None
+        self.nominal_flow = None
+        self.efficiency = None
+
+    def generate_matrix(self):
+        row1 = np.zeros(self.matrix_size)
+        row2 = np.zeros(self.matrix_size)
+
+
+
+
 
 
 class GHEHPSystem:
