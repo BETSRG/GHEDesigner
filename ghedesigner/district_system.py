@@ -1639,7 +1639,7 @@ class ElectricBoiler:
     MATRIX_ROWS = 2
     TOPOLOGY_TYPE = "ELECTRIC_BOILER"
 
-    def __init__(self, boiler_id, data, num_timesteps, tg, fluid: Fluid):
+    def __init__(self, boiler_id, boiler_data, num_timesteps, tg, fluid: Fluid, load_method, time_array):
         self.comp_type = SimCompType.ELECTRIC_BOILER
         self.name = boiler_id
         self.capacity = None
@@ -1651,12 +1651,12 @@ class ElectricBoiler:
         self.downstream_index = None
         self.fluid = fluid
 
-        self.capacity = float(data["capacity"])
-        self.nominal_flow = float(data["nominal_flow"])
-        self.efficiency = float(data["efficiency"])
-        self.set_point = float(data["set_point"])
-        self.cp_efficiency = float(data["boiler_cp_efficiency"])
-        self.pressure_drop = float(data["pressure_drop"])
+        self.capacity = float(boiler_data["capacity"])
+        self.nominal_flow = float(boiler_data["nominal_flow"])
+        self.efficiency = float(boiler_data["efficiency"])
+        self.set_point = float(boiler_data["set_point"])
+        self.cp_efficiency = float(boiler_data["boiler_cp_efficiency"])
+        self.pressure_drop = float(boiler_data["pressure_drop"])
 
         self.t_in = np.full(num_timesteps, tg, dtype=float)
         self.t_out = np.full(num_timesteps, tg, dtype=float)
@@ -1668,7 +1668,31 @@ class ElectricBoiler:
         self.power_cp = np.zeros(num_timesteps)
         self.power_total = np.zeros(num_timesteps)
 
-    def generate_matrix(self, i, m_loop):
+        # Read weather file and apply cold fraction for hybrid timestep
+        weather_dbt = np.array(get_loads(self.name + "_DBT_weather", SimCompType.ELECTRIC_BOILER.name, boiler_data["DBT_weather_data"],),dtype=float)
+        self.outdoor_set_point = float(boiler_data["outdoor_set_point"])
+
+        self.hourly_dbt = weather_dbt.reshape(-1)
+        self.weather_rtf = np.ones(num_timesteps)
+        self.rtf_array = np.zeros(num_timesteps)
+        if load_method == "hybrid":
+            self.weather_rtf = self.calc_cold_fraction(self.hourly_dbt, time_array, self.outdoor_set_point)
+
+    def calc_cold_fraction(self, hourly_dbt, time_array, outdoor_set_point):
+        cold_fraction = np.zeros(len(time_array) - 1)
+
+        for j, (start, end) in enumerate(zip(time_array[:-1], time_array[1:])):
+            hours = np.arange(int(np.floor(start)), int(np.ceil(end)))
+            overlap = np.maximum(
+                0.0,
+                np.minimum(hours + 1, end) - np.maximum(hours, start),
+            )
+            cold = hourly_dbt[hours % len(hourly_dbt)] < outdoor_set_point
+            cold_fraction[j] = overlap[cold].sum() / (end - start)
+
+        return cold_fraction
+
+    def generate_matrix(self, i, m_loop, load_method):
         row1 = np.zeros(self.matrix_size, dtype=float)
         row2 = np.zeros(self.matrix_size, dtype=float)
 
@@ -1677,11 +1701,20 @@ class ElectricBoiler:
         branch_outlet = inlet + 1
         downstream = self.downstream_index
 
-        # Start off, then use the previous solved inlet temperature.
-        running = (i > 1 and self.t_in[j - 1] < self.set_point)
-        self.operating[j] = running
+        # Determine the runtime fraction from outdoor DBT
+        if load_method == "hybrid":
+            rtf = self.weather_rtf[j]
+        else:
+            dbt = self.hourly_dbt[j % self.hourly_dbt.size]
+            rtf = float(dbt < self.outdoor_set_point)
 
-        if not running:
+        if m_loop <= 0.0:
+            rtf = 0.0
+
+        self.rtf_array[j] = rtf
+        self.operating[j] = rtf > 0.0
+
+        if rtf == 0.0:
             self.m_flow[j] = 0.0
             self.q_boiler[j] = 0.0
 
@@ -1693,17 +1726,25 @@ class ElectricBoiler:
 
             return [row1, row2], [0.0, 0.0]
 
-        self.m_flow[j] = self.nominal_flow
-        self.q_boiler[j] = self.capacity * self.efficiency
+        # While on, the boiler takes up to its nominal flow from the loop.
+        branch_flow_on = min(self.nominal_flow, m_loop)
+        heat_output_on = self.capacity * self.efficiency
 
-        row1[inlet] = self.nominal_flow * self.cp
-        row1[branch_outlet] = -self.nominal_flow * self.cp
+        # Store interval-average flow and heat output.
+        effective_branch_flow = rtf * branch_flow_on
+        self.m_flow[j] = effective_branch_flow
+        self.q_boiler[j] = rtf * heat_output_on
 
-        row2[inlet] = (m_loop - self.nominal_flow) * self.cp
-        row2[branch_outlet] = self.nominal_flow * self.cp
+        # Row 1: calculate the boiler branch outlet temperature while on.
+        row1[inlet] = branch_flow_on * self.cp
+        row1[branch_outlet] = -branch_flow_on * self.cp
+
+        # Row 2: calculate the interval-average downstream temperature.
+        row2[inlet] = (m_loop - effective_branch_flow) * self.cp
+        row2[branch_outlet] = effective_branch_flow * self.cp
         row2[downstream] = -m_loop * self.cp
 
-        return [row1, row2], [-self.q_boiler[j], 0.0]
+        return [row1, row2], [-heat_output_on, 0.0]
 
     def update_post_solve(self, x_vector, idx_timestep, detailed=True):
         j = idx_timestep - 1
@@ -2135,7 +2176,7 @@ class GHEHPSystem:
         horizontal_pipes = isolated_pipes + list(coupled_pipes_dict.values())
 
         boilers = {
-            name.upper(): ElectricBoiler(name, data, self.num_timesteps, tg, self.fluid)
+            name.upper(): ElectricBoiler(name, data, self.num_timesteps, tg, self.fluid, self.load_method, self.time_array)
             for name, data in boiler_data.items()
             if name.upper() in boiler_names
         }
@@ -2824,7 +2865,7 @@ class GHEHPSystem:
                     flow_to_pass = getattr(this_comp, "mass_flow_ghe", 0.0)
 
                 if this_comp.comp_type == SimCompType.ELECTRIC_BOILER:
-                    rows, rhs = this_comp.generate_matrix(idx_timestep, mass_loop)
+                    rows, rhs = this_comp.generate_matrix(idx_timestep, mass_loop, self.load_method)
 
                 else:
                     rows, rhs = this_comp.generate_matrix(
@@ -2944,7 +2985,10 @@ class GHEHPSystem:
                 output_columns[f"{comp.name}:Operating [T/F]"] = comp.operating
                 output_columns[f"{comp.name}:M_flow [kg/s]"] = comp.m_flow
                 output_columns[f"{comp.name}:Q [W]"] = comp.q_boiler
-                output_columns[f"{comp.name}:P_electric [W]"] = comp.power_total
+                output_columns[f"{comp.name}:RTF [-]"] = comp.rtf_array
+                output_columns[f"{comp.name}:P_electric [W]"] = comp.power_electric
+                output_columns[f"{comp.name}:P_pump [W]"] = comp.power_cp
+                output_columns[f"{comp.name}:P_total [W]"] = comp.power_total
 
         for this_comp in self.components:
             if this_comp.comp_type in (SimCompType.ISOLATED_HORIZONTAL_PIPE, SimCompType.COUPLED_HORIZONTAL_PIPE):
