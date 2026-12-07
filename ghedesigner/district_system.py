@@ -835,6 +835,7 @@ class GHX(BaseSimComp):
         super().__init__()
         self.name = ghe_id
         self.comp_type = SimCompType.GROUND_HEAT_EXCHANGER
+        self.nominal_flow = float(ghe_data["nominal_flow"])
         self.height = None
         self.m_dot_total = None
         self.loop_config = loop_config
@@ -1638,7 +1639,7 @@ class ElectricBoiler:
     MATRIX_ROWS = 2
     TOPOLOGY_TYPE = "ELECTRIC_BOILER"
 
-    def __init__(self, boiler_id, data, num_timesteps, tg):
+    def __init__(self, boiler_id, data, num_timesteps, tg, fluid: Fluid):
         self.comp_type = SimCompType.ELECTRIC_BOILER
         self.name = boiler_id
         self.capacity = None
@@ -1648,11 +1649,14 @@ class ElectricBoiler:
         self.row_index = None
         self.cp = None
         self.downstream_index = None
+        self.fluid = fluid
 
         self.capacity = float(data["capacity"])
         self.nominal_flow = float(data["nominal_flow"])
         self.efficiency = float(data["efficiency"])
         self.set_point = float(data["set_point"])
+        self.cp_efficiency = float(data["boiler_cp_efficiency"])
+        self.pressure_drop = float(data["pressure_drop"])
 
         self.t_in = np.full(num_timesteps, tg, dtype=float)
         self.t_out = np.full(num_timesteps, tg, dtype=float)
@@ -1661,30 +1665,56 @@ class ElectricBoiler:
         self.m_flow = np.zeros(num_timesteps)
         self.q_boiler = np.zeros(num_timesteps)
         self.power_electric = np.zeros(num_timesteps)
+        self.power_cp = np.zeros(num_timesteps)
+        self.power_total = np.zeros(num_timesteps)
 
-    def generate_matrix(self, m_loop):
+    def generate_matrix(self, i, m_loop):
         row1 = np.zeros(self.matrix_size, dtype=float)
         row2 = np.zeros(self.matrix_size, dtype=float)
 
-        row1[self.row_index] = self.nominal_flow * self.cp
-        row1[self.row_index + 1] = - self.nominal_flow * self.cp
+        j = i - 1
+        inlet = self.row_index
+        branch_outlet = inlet + 1
+        downstream = self.downstream_index
 
-        row2[self.row_index] = (m_loop - self.nominal_flow) * self.cp
-        row2[self.row_index + 1] = self.nominal_flow * self.cp
-        row2[self.downstream_index] = - m_loop * self.cp
+        # Start off, then use the previous solved inlet temperature.
+        running = (i > 1 and self.t_in[j - 1] < self.set_point)
+        self.operating[j] = running
 
-        rhs1, rhs2 = self.capacity * self.efficiency, 0
+        if not running:
+            self.m_flow[j] = 0.0
+            self.q_boiler[j] = 0.0
 
-        rows = [row1, row2]
-        rhs = [rhs1, rhs2]
+            # T_in = T_boiler_out = T_downstream
+            row1[inlet] = 1.0
+            row1[branch_outlet] = -1.0
+            row2[inlet] = 1.0
+            row2[downstream] = -1.0
 
-    def update_post_solve(self, x_vector, idx_timestep):
-        self.t_in[idx_timestep] = x_vector[self.row_index]
-        self.t_out[idx_timestep] = x_vector[self.row_index + 1]
-        self.t_loop[idx_timestep] = x_vector[self.downstream_index]
+            return [row1, row2], [0.0, 0.0]
+
+        self.m_flow[j] = self.nominal_flow
+        self.q_boiler[j] = self.capacity * self.efficiency
+
+        row1[inlet] = self.nominal_flow * self.cp
+        row1[branch_outlet] = -self.nominal_flow * self.cp
+
+        row2[inlet] = (m_loop - self.nominal_flow) * self.cp
+        row2[branch_outlet] = self.nominal_flow * self.cp
+        row2[downstream] = -m_loop * self.cp
+
+        return [row1, row2], [-self.q_boiler[j], 0.0]
+
+    def update_post_solve(self, x_vector, idx_timestep, detailed=True):
+        j = idx_timestep - 1
+        self.t_in[j] = x_vector[self.row_index]
+        self.t_out[j] = x_vector[self.row_index + 1]
+        self.t_loop[j] = x_vector[self.downstream_index]
 
     def calc_energy(self):
         self.power_electric = self.q_boiler / self.efficiency
+        self.power_cp = self.m_flow * self.pressure_drop / (self.fluid.rho * self.cp_efficiency)
+        self.power_total = self.power_electric + self.power_cp
 
 
 class GHEHPSystem:
@@ -2105,7 +2135,7 @@ class GHEHPSystem:
         horizontal_pipes = isolated_pipes + list(coupled_pipes_dict.values())
 
         boilers = {
-            name.upper(): ElectricBoiler(name, data, self.num_timesteps, tg)
+            name.upper(): ElectricBoiler(name, data, self.num_timesteps, tg, self.fluid)
             for name, data in boiler_data.items()
             if name.upper() in boiler_names
         }
@@ -2793,16 +2823,20 @@ class GHEHPSystem:
                 else:
                     flow_to_pass = getattr(this_comp, "mass_flow_ghe", 0.0)
 
-                rows, rhs = this_comp.generate_matrix(
-                    this_comp.mass_bldg,
-                    mass_loop,
-                    this_comp.mass_loop_bldg,
-                    flow_to_pass,
-                    this_comp.mass_loop_ghe,
-                    idx_timestep,
-                    self.loop_config,
-                    self.load_method,
-                )
+                if this_comp.comp_type == SimCompType.ELECTRIC_BOILER:
+                    rows, rhs = this_comp.generate_matrix(idx_timestep, mass_loop)
+
+                else:
+                    rows, rhs = this_comp.generate_matrix(
+                        this_comp.mass_bldg,
+                        mass_loop,
+                        this_comp.mass_loop_bldg,
+                        flow_to_pass,
+                        this_comp.mass_loop_ghe,
+                        idx_timestep,
+                        self.loop_config,
+                        self.load_method,
+                    )
                 matrix_rows.extend(rows)
                 matrix_rhs.extend(rhs)
 
@@ -2828,7 +2862,6 @@ class GHEHPSystem:
                     flush=True,
                 )
         print(f"\n--- Solver finished in {time.perf_counter() - t_start:.2f} seconds! ---")
-
     def calc_energy(self):
         self.pump_power_loop = (
             self.m_flow_loop
@@ -2836,11 +2869,11 @@ class GHEHPSystem:
             * self.loop_design_pressure_loss_per_meter
             * self.loop_length
         )
-
     def calc_ghe_energy(self):
         for this_comp in self.components:
             if this_comp.comp_type == SimCompType.GROUND_HEAT_EXCHANGER:
-                this_comp.mass_flow_ref = np.max(this_comp.mass_flow_ghe_array)
+                #this_comp.mass_flow_ref = np.max(this_comp.mass_flow_ghe_array)
+                this_comp.mass_flow_ref = this_comp.nominal_flow
                 delta_P_ghe = (this_comp.mass_flow_ghe_array/this_comp.mass_flow_ref)**2 * self.delta_P_ref_ghe
                 this_comp.pump_power_ghe = delta_P_ghe * (this_comp.mass_flow_ghe_array/self.fluid.rho) / self.ghe_cp_efficiency
 
@@ -2911,7 +2944,7 @@ class GHEHPSystem:
                 output_columns[f"{comp.name}:Operating [T/F]"] = comp.operating
                 output_columns[f"{comp.name}:M_flow [kg/s]"] = comp.m_flow
                 output_columns[f"{comp.name}:Q [W]"] = comp.q_boiler
-                output_columns[f"{comp.name}:P_electric [W]"] = comp.power_electric
+                output_columns[f"{comp.name}:P_electric [W]"] = comp.power_total
 
         for this_comp in self.components:
             if this_comp.comp_type in (SimCompType.ISOLATED_HORIZONTAL_PIPE, SimCompType.COUPLED_HORIZONTAL_PIPE):
