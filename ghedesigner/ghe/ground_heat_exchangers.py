@@ -145,7 +145,9 @@ class GHE:
             # Take the last i elements of the reversed time array
             _time = time_values[i] - time_values[0:i]
             # _time = time_values_reversed[n - i:n]
-            g_values = g(np.log((_time * SEC_IN_HR) / ts))
+            # The short-time g-function starts at the end of its first time step; hold it there for
+            # shorter times (e.g., the 1e-6 hour placeholder peak durations)
+            g_values = g(np.maximum(np.log((_time * SEC_IN_HR) / ts), g.x[0]))
             # Tb = Tg + (q_dt * g)  (Equation 2.12)
             delta_tb_i = (q_dot_b_dt[0:i] / h / two_pi_k).dot(g_values)
             # Tf = Tb + q_i * R_b^* (Equation 2.13)

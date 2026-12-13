@@ -14,11 +14,11 @@
     "number_of_boreholes": 297
   },
   "Network_Sizing_4GHE_10HP_BUPCRS": {
-    "active_borehole_length": 55827.9053,
+    "active_borehole_length": 55714.0869,
     "number_of_boreholes": 333
   },
   "Network_Sizing_4GHE_10HP_RowWise": {
-    "active_borehole_length": 55420.8252,
+    "active_borehole_length": 55312.4756,
     "number_of_boreholes": 317
   },
   "find_design_bi_rectangle_constrained_single_u_tube": {
