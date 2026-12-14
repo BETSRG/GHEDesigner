@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -67,6 +67,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/d6/f1/344d9d6247e51b4c56e21f9a9731de4581ed5a2094ae9b2810e4184e5a69/bhresist-0.4.0.tar.gz", hash = "sha256:5d03ce0ceddba1f581b93d0cfb581c3e32b0d092f1ce660b846ca8dac12e55e6", size = 15339, upload-time = "2026-08-14T18:47:59.158Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/9b/3e/23da7f15e7c65d0e5e494586282735e1b73fe70fe3e3ca772ae10293e7e6/bhresist-0.4.0-py3-none-any.whl", hash = "sha256:c768524ad8d486c7d03498cf1a18054e57fa299cd4070387971a73d31c2b510c", size = 20697, upload-time = "2026-08-14T18:47:57.891Z" },
+]
+
+[[package]]
+name = "bhtypes"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e1/d1/73b5fa811b3424337aad0857a8d9fdf45220baedc2b46310b16ee6e31900/bhtypes-0.4.0.tar.gz", hash = "sha256:b195d25e45261b6a27c8e085b6bd7373878a796a0b0bb8d09964e3bce8a26348", size = 10710, upload-time = "2026-11-22T04:02:28.46Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7f/aa/7a9c698651c3ce2f6092813375dec738816e3bd3071694c3b3a6c2332e86/bhtypes-0.4.0-py3-none-any.whl", hash = "sha256:12e0fd7690f8d159e744fe1465ba3078d9867b9e3ba2a14f3275ac350eaaec00", size = 13894, upload-time = "2026-11-22T04:02:27.475Z" },
 ]
 
 [[package]]
@@ -467,7 +476,6 @@ wheels = [
 name = "ghedesigner"
 version = "2.2.0"
 source = { editable = "." }
-default-groups = ["app", "dev", "docs"]
 dependencies = [
     { name = "bhresist" },
     { name = "click" },
@@ -475,6 +483,7 @@ dependencies = [
     { name = "jsonschema" },
     { name = "numpy" },
     { name = "pygfunction" },
+    { name = "pygsts" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "secondarycoolantprops" },
@@ -507,6 +516,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "numpy", specifier = "<2.4" },
     { name = "pygfunction", specifier = ">=2.3.1" },
+    { name = "pygsts", editable = "/Users/jackcook/Documents/Work/KelvinSource/HEET/HEATNETS-RoadToPublic/pygsts-public" },
     { name = "scipy", specifier = ">=1.15.3" },
     { name = "secondarycoolantprops", specifier = ">=1.5" },
 ]
@@ -1365,6 +1375,37 @@ wheels = [
 ]
 
 [[package]]
+name = "pygsts"
+version = "0.1.0"
+source = { editable = "/Users/jackcook/Documents/Work/KelvinSource/HEET/HEATNETS-RoadToPublic/pygsts-public" }
+dependencies = [
+    { name = "bhtypes" },
+    { name = "numpy" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "secondarycoolantprops" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "bhresist", marker = "extra == 'bhresist'", specifier = "==0.4.0" },
+    { name = "bhtypes", specifier = ">=0.4" },
+    { name = "matplotlib", marker = "extra == 'plot'" },
+    { name = "numpy", specifier = ">=1.24" },
+    { name = "scipy", specifier = ">=1.15" },
+    { name = "secondarycoolantprops", specifier = ">=1.5" },
+]
+provides-extras = ["bhresist", "plot"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "bhresist", specifier = "==0.4.0" },
+    { name = "pygfunction", specifier = ">=2.3.1" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "ruff" },
+]
+
+[[package]]
 name = "pymdown-extensions"
 version = "12.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1374,8 +1415,8 @@ resolution-markers = [
     "python_full_version < '3.11.5' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "markdown" },
-    { name = "pyyaml" },
+    { name = "markdown", marker = "python_full_version < '3.11.5'" },
+    { name = "pyyaml", marker = "python_full_version < '3.11.5'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f3/fe/ac50ee24a80a1b344e643f6fb626063cc7041b978cd1dd9a7f9963ae1cd1/pymdown_extensions-12.3.tar.gz", hash = "sha256:a7f2a4e0bc60c6e6babfa7922cfb3b01cd640eb00fb208f3c582e12bae00ea67", size = 870532, upload-time = "2026-10-14T22:40:43.252Z" }
 wheels = [
@@ -1398,8 +1439,8 @@ resolution-markers = [
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "markdown" },
-    { name = "pyyaml" },
+    { name = "markdown", marker = "python_full_version >= '3.11.5'" },
+    { name = "pyyaml", marker = "python_full_version >= '3.11.5'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/35/c8/128aa3781e5c32761270f2360dfdfa80730872121d0717958a2f2238dd4c/pymdown_extensions-14.0.tar.gz", hash = "sha256:d2bc372f0e6ebd9b47ceaca2ff135caa52332852fa75179a6bdc69d8bd9ab326", size = 922122, upload-time = "2026-12-13T20:56:16.043Z" }
 wheels = [
@@ -1760,7 +1801,7 @@ resolution-markers = [
     "python_full_version < '3.11.5' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy" },
+    { name = "numpy", marker = "python_full_version < '3.12'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7a/97/5a3609c4f8d58b039179648e62dd220f89864f56f7357f5d4f45c29eb2cc/scipy-1.17.1.tar.gz", hash = "sha256:95d8e012d8cb8816c226aef832200b1d45109ed4464303e997c5b13122b297c0", size = 30573822, upload-time = "2026-02-23T00:26:24.851Z" }
 wheels = [
@@ -1839,7 +1880,7 @@ resolution-markers = [
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy" },
+    { name = "numpy", marker = "python_full_version >= '3.12'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7e/74/66de6258867beb2ef08f35f9f2ac017a52cacd5081714d239ff1a442d458/scipy-1.18.1.tar.gz", hash = "sha256:52c4b7422442aba924d03ad4019852b08a92e64ea187b933135687bfe2747307", size = 30781235, upload-time = "2026-08-21T23:28:50.599Z" }
 wheels = [
@@ -2057,9 +2098,9 @@ resolution-markers = [
     "python_full_version < '3.11.5' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy" },
-    { name = "packaging" },
-    { name = "pandas" },
+    { name = "numpy", marker = "python_full_version < '3.12'" },
+    { name = "packaging", marker = "python_full_version < '3.12'" },
+    { name = "pandas", marker = "python_full_version < '3.12'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ff/f5/781c70b234f54e0401f4f7c4427a7486da38d50dbb138c7d7c55144b3d86/xarray-2026.9.0.tar.gz", hash = "sha256:6abc69694c22fa1f0fb2f357ff4e41d88beb4477ed71091f944b7dbf67ed54fe", size = 3176922, upload-time = "2026-09-29T23:06:25.807Z" }
 wheels = [
@@ -2079,9 +2120,9 @@ resolution-markers = [
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy" },
-    { name = "packaging" },
-    { name = "pandas" },
+    { name = "numpy", marker = "python_full_version >= '3.12'" },
+    { name = "packaging", marker = "python_full_version >= '3.12'" },
+    { name = "pandas", marker = "python_full_version >= '3.12'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a2/b7/ab70e74ea8f2f54e3234b0cd55da6d08c7a9fc631bca6af16dd4650819b1/xarray-2026.12.0.tar.gz", hash = "sha256:1daa1b3e66faf64499048192d11c5e636e76c20ffa396ff25d9cad93232a3e89", size = 3289150, upload-time = "2026-12-03T09:11:46.294Z" }
 wheels = [

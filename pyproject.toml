@@ -18,6 +18,7 @@ dependencies = [
     "jsonschema>=4.26.0",
     "numpy<2.4",
     "pygfunction>=2.3.1",
+    "pygsts",
     "scipy>=1.15.3",
     "secondarycoolantprops>=1.5",
 ]
@@ -62,6 +63,9 @@ docs = [
 [tool.pytest.ini_options]
 testpaths = "ghedesigner/tests"
 addopts = ["--cov=ghedesigner", "--cov-report=html"]
+
+[tool.uv.sources]
+pygsts = { path = "/Users/jackcook/Documents/Work/KelvinSource/HEET/HEATNETS-RoadToPublic/pygsts-public", editable = true }
 
 [tool.uv]
 default-groups = ["app", "dev", "docs"]

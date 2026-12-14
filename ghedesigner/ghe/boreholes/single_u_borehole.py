@@ -3,8 +3,14 @@ from math import exp, log, pi, sqrt
 from typing import cast
 
 import numpy as np
+import pygsts
 from bhr.borehole import Borehole as BHRBorehole
 from bhr.single_u_borehole import SingleUBorehole as BHRSingleUBorehole
+from bhtypes import Borehole as BHTBorehole
+from bhtypes import BoreholeHeatExchanger, Tube
+from bhtypes import Grout as BHTGrout
+from bhtypes import SingleUTube as BHTSingleUTube
+from bhtypes import Soil as BHTSoil
 from pygfunction.boreholes import Borehole
 from scipy.interpolate import interp1d
 from scipy.linalg.lapack import dgtsv
@@ -288,7 +294,6 @@ class SingleUTube(GHEDesignerBoreholeBase):
         if final_time is None:
             final_time = self.calc_time_in_sec
 
-        g = []
         g_bhw = []
         lntts = []
 
@@ -370,9 +375,6 @@ class SingleUTube(GHEDesignerBoreholeBase):
 
             radial_cells[CellProps.TEMP, :] = _b
 
-            # compute standard g-functions
-            g.append(self.c_0 * ((radial_cells[CellProps.TEMP, 0] - init_temp) / heat_flux - resist_bh_effective))
-
             # compute g-functions at bh wall
             bh_wall_temp = (
                 weight_grout * radial_cells[CellProps.TEMP, grout_idx]
@@ -384,6 +386,16 @@ class SingleUTube(GHEDesignerBoreholeBase):
 
             if time >= final_time:
                 break
+
+        # The fluid g-function comes from pygsts' Xu & Spitler finite volumes on the same steps (the end of each
+        # 120 s step), with this borehole's own R_b* and convective resistance so that the R_b* subtracted from g is
+        # the one the simulation adds back. pygsts gives no borehole-wall response, so g_bhw stays on the march above.
+        lntts_pygsts, g = self.calc_pygsts_g_function(time_step, time, resist_bh_effective, resist_f_effective)
+        n_steps = len(g)
+        if not np.allclose(lntts_pygsts, lntts[:n_steps], rtol=0.0, atol=1e-9):
+            raise RuntimeError("pygsts returned a different time grid from the borehole-wall march")
+        lntts = lntts[:n_steps]
+        g_bhw = g_bhw[:n_steps]
 
         # quickly chop down the total values to a more manageable set
         num_intervals = 30
@@ -400,6 +412,55 @@ class SingleUTube(GHEDesignerBoreholeBase):
         self.g_bhw = np.array(uniform_g_bhw_vals)
         self.g_sts = interp1d(self.lntts, self.g)
 
-        fluid_resist = self.bhr_borehole.calc_fluid_resist(self.m_flow_borehole, self.soil.ugt)
-
         return self.lntts, self.g
+
+    def as_bhtypes(self) -> BoreholeHeatExchanger:
+        """This borehole as a bhtypes heat exchanger, the input pygsts takes."""
+        tube = Tube(
+            inner_diameter_m=2.0 * cast(float, self.pipe.r_in),
+            outer_diameter_m=2.0 * cast(float, self.pipe.r_out),
+            thermal_conductivity_w_per_m_k=self.pipe.k,
+            volumetric_heat_capacity_j_per_m3_k=self.pipe.rho_cp,
+            roughness_m=self.pipe.roughness,
+        )
+        return BoreholeHeatExchanger(
+            BHTBorehole(length_m=self.borehole.H, diameter_m=2.0 * self.borehole.r_b),
+            BHTSingleUTube(tube, shank_spacing_m=self.pipe.s),
+            BHTGrout(self.grout.k, self.grout.rho_cp),
+            BHTSoil(self.soil.k, self.soil.rho_cp),
+        )
+
+    def calc_pygsts_g_function(
+        self, time_step: float, final_time: float, resist_bh_effective: float, resist_conv: float
+    ) -> tuple:
+        """pygsts' STS g-function ``(lntts, g)`` at the end of every ``time_step`` up to ``final_time`` [s].
+
+        The steps stop at pygsts' range end if ``final_time`` is past it.
+        """
+        bhe = self.as_bhtypes()
+        final_time = min(final_time, pygsts.sts_end_time(bhe))
+        lntts, g = pygsts.sts_g_function(
+            bhe,
+            self.fluid.scp_fluid,
+            self.m_flow_borehole,
+            fluid_temperature_c=self.fluid.temperature,
+            solver=pygsts.xu_spitler.FiniteVolume(time_step_s=time_step, final_time_s=final_time),
+            resistance=_FixedResistance(resist_bh_effective, resist_conv),
+        )
+        return list(lntts), list(g)
+
+
+class _FixedResistance:
+    """A pygsts resistance model returning GHEDesigner's own R_b* and convective resistance."""
+
+    source = "ghedesigner"
+
+    def __init__(self, resist_bh_effective: float, resist_conv: float) -> None:
+        self._resist_bh_effective = resist_bh_effective
+        self._resist_conv = resist_conv
+
+    def effective(self, _m_flow: float, _temperature: float) -> float:
+        return self._resist_bh_effective
+
+    def convective(self, _m_flow: float, _temperature: float) -> float:
+        return self._resist_conv
