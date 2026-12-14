@@ -478,6 +478,7 @@ version = "2.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "bhresist" },
+    { name = "bhtypes" },
     { name = "click" },
     { name = "flask" },
     { name = "jsonschema" },
@@ -511,12 +512,13 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "bhresist", specifier = ">=0.4.0" },
+    { name = "bhtypes", specifier = ">=0.4" },
     { name = "click", specifier = ">=8.3.1" },
     { name = "flask", specifier = ">=3.1.0" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "numpy", specifier = "<2.4" },
     { name = "pygfunction", specifier = ">=2.3.1" },
-    { name = "pygsts", editable = "/Users/jackcook/Documents/Work/KelvinSource/HEET/HEATNETS-RoadToPublic/pygsts-public" },
+    { name = "pygsts", specifier = ">=0.1.0,<0.2" },
     { name = "scipy", specifier = ">=1.15.3" },
     { name = "secondarycoolantprops", specifier = ">=1.5" },
 ]
@@ -1377,7 +1379,7 @@ wheels = [
 [[package]]
 name = "pygsts"
 version = "0.1.0"
-source = { editable = "/Users/jackcook/Documents/Work/KelvinSource/HEET/HEATNETS-RoadToPublic/pygsts-public" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bhtypes" },
     { name = "numpy" },
@@ -1385,24 +1387,9 @@ dependencies = [
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "secondarycoolantprops" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "bhresist", marker = "extra == 'bhresist'", specifier = "==0.4.0" },
-    { name = "bhtypes", specifier = ">=0.4" },
-    { name = "matplotlib", marker = "extra == 'plot'" },
-    { name = "numpy", specifier = ">=1.24" },
-    { name = "scipy", specifier = ">=1.15" },
-    { name = "secondarycoolantprops", specifier = ">=1.5" },
-]
-provides-extras = ["bhresist", "plot"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "bhresist", specifier = "==0.4.0" },
-    { name = "pygfunction", specifier = ">=2.3.1" },
-    { name = "pytest", specifier = ">=8" },
-    { name = "ruff" },
+sdist = { url = "https://files.pythonhosted.org/packages/ce/ef/2626c573e8f355d907b3d56de0781801d15f098a85a67337d67979266cb5/pygsts-0.1.0.tar.gz", hash = "sha256:1d3f452fdaba9bb383f9d7c965169cf0c9783643c229bb10b29c95f27820fa20", size = 38651, upload-time = "2026-12-14T18:26:04.55Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/51/d4/30ae0e779b369dd84b1f35993b7a08e96c1ec04705c95263f5acd73186eb/pygsts-0.1.0-py3-none-any.whl", hash = "sha256:61c04abb722afea778c6f3216b10285309228f686d412203c090036281d9b86c", size = 44329, upload-time = "2026-12-14T18:26:03.311Z" },
 ]
 
 [[package]]
