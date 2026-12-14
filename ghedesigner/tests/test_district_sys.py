@@ -709,10 +709,13 @@ class TestDistrictSys(GHEBaseTest):
         assert [call.args for call in calc_pressure_loss.call_args_list] == [(0.5, 12.0), (1.0, 18.0)]
 
         ghx.circulation_pump = {}
-        ghx.pump_mass_flow[:] = [2.0, 4.0]
+        ghx.pump_mass_flow[:] = [0.0, 4.0]
+        ghx.t_mean[0] = np.nan
+        calc_pressure_loss.reset_mock()
         ghx.calc_pressure_loss()
-        np.testing.assert_allclose(ghx.pressure_loss, [200.0, 400.0])
-        assert [call.args for call in calc_pressure_loss.call_args_list[-2:]] == [(0.2, 12.0), (0.4, 18.0)]
+        np.testing.assert_allclose(ghx.pressure_loss, [0.0, 400.0])
+        np.testing.assert_allclose(ghx.pressure_loss_per_length, [0.0, 4.0])
+        calc_pressure_loss.assert_called_once_with(0.4, 18.0)
 
     def test_one_pipe_ghe_branch_flow_is_capped_at_design_flow(self):
         system = GHEHPSystem(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")

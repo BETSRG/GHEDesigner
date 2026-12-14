@@ -1004,15 +1004,15 @@ class GHX(BaseSimComp):
         current_ghe = self.ghe_manager.current_ghe
         if current_ghe is None:
             return
+        calc_loss = current_ghe.bhe.calc_pressure_loss
+        # Buffer views yield Python floats for BHResist without copying the hourly arrays.
+        steps = zip(memoryview(borehole_flow), memoryview(self.t_mean), strict=True)
         self.pressure_loss[:] = np.fromiter(
-            (
-                current_ghe.bhe.calc_pressure_loss(mass_flow, temperature)
-                for mass_flow, temperature in zip(borehole_flow, self.t_mean, strict=True)
-            ),
+            (calc_loss(flow, temperature) if flow != 0.0 else 0.0 for flow, temperature in steps),
             dtype=float,
             count=self.num_timesteps,
         )
-        self.pressure_loss_per_length[:] = self.pressure_loss / self.height
+        np.divide(self.pressure_loss, self.height, out=self.pressure_loss_per_length)
 
     def update_effective_mass_flow(self, network_flow: float, idx_timestep: int) -> float:
         """Apply local minimum recirculation without changing network flow."""
