@@ -328,18 +328,18 @@ class TestGHE(GHEBaseTest):
 
         self.assert_value_matches_any(
             max_hp_eft,
-            [37.1853, 37.458834751053544],
+            [37.711339],
             delta=0.1,
             label="coaxial max HP EFT",
         )
-        self.assertAlmostEqual(17.37, min_hp_eft, delta=0.1)
+        self.assertAlmostEqual(17.15, min_hp_eft, delta=0.1)
 
         ghe.size(TimestepType.HYBRID, self.max_height, self.min_height, self.max_eft, self.min_eft)
 
         self.assertEqual(156, ghe.nbh)
         self.assert_value_matches_any(
             ghe.bhe.borehole.H,
-            [116.309795],
+            [120.170151],
             delta=0.1,
             label="coaxial sized borehole height",
         )

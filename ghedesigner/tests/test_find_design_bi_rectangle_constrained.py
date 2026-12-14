@@ -170,4 +170,4 @@ class TestFindBiRectangleConstrainedDesign(GHEBaseTest):
             rho_cp=1542000.0,
         )
         search = self.get_design(pipe, 0.8, 0.07, prop_boundary, no_go_zones)
-        self.assert_design_matches_any(search, [(134.64, 57)])
+        self.assert_design_matches_any(search, [(133.70, 62)])

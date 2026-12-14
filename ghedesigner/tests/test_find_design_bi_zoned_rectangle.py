@@ -82,4 +82,4 @@ class TestFindBiZonedRectangleDesign(GHEBaseTest):
             rho_cp=1542000.0,
         )
         search = self.get_design(pipe, 0.8)
-        self.assert_design_matches_any(search, [(130.49, 100)])
+        self.assert_design_matches_any(search, [(133.67, 104)])

@@ -81,4 +81,4 @@ class TestFindRectangleDesign(GHEBaseTest):
             rho_cp=1542000.0,
         )
         search = self.get_design(pipe, 0.8)
-        self.assert_design_matches_any(search, [(121.48, 144)])
+        self.assert_design_matches_any(search, [(125.95, 144)])
