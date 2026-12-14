@@ -160,8 +160,8 @@ class TestGHE(GHEBaseTest):
         ghe.simulate(TimestepType.HOURLY)
 
         g, g_bhw = ghe.grab_g_function(self.B / self.H)
-        t1 = log(SEC_IN_HR / ghe.bhe_eq.t_s)
-        t2 = log(2 * SEC_IN_HR / ghe.bhe_eq.t_s)
+        t1 = log(SEC_IN_HR / ghe.bhe.t_s)
+        t2 = log(2 * SEC_IN_HR / ghe.bhe.t_s)
         scale = pulse_watts / (self.H * TWO_PI * self.soil.k)
         fluid_offset = pulse_watts * (
             ghe.bhe.calc_effective_borehole_resistance() / self.H - 1 / (2 * self.m_flow_borehole * self.fluid.cp)

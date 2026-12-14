@@ -2,11 +2,12 @@ from typing import cast
 
 from bhr.borehole import Borehole as BHRBorehole
 from bhr.coaxial_borehole import Coaxial as BHRCoaxial
+from bhtypes import Coaxial as BHTCoaxial
+from bhtypes import Tube
 from pygfunction.boreholes import Borehole
 
 from ghedesigner.constants import PI
 from ghedesigner.ghe.boreholes.multi_u_borehole import GHEDesignerBoreholeWithMultiplePipes
-from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 
@@ -75,21 +76,16 @@ class CoaxialPipe(GHEDesignerBoreholeWithMultiplePipes):
         )
         return inner_pressure_loss + annulus_pressure_loss
 
-    def to_single(self) -> SingleUTube:
-        # Find an equivalent single U-tube given a coaxial heat exchanger
-        vol_fluid, vol_pipe = self.concentric_tube_volumes()
-
-        # The outward path runs from the annular fluid through the outer pipe wall.
+    def calc_sts_convective_resistance(self) -> float:
+        """The film on the inside of the outer pipe: the annulus' surface that faces the ground."""
         outward_resistance = self.bhr_borehole.calc_fluid_pipe_resist(self.m_flow_borehole, self.soil.ugt)
-        resist_pipe = self.bhr_borehole.calc_pipe_cond_resist()
-        resist_conv = outward_resistance - resist_pipe
-        preliminary = self.equivalent_single_u_tube(vol_fluid, vol_pipe, resist_conv, resist_pipe, self.pipe.rho_cp)
+        return outward_resistance - self.bhr_borehole.calc_pipe_cond_resist()
 
-        # Vary grout thermal conductivity to match effective borehole thermal
-        # resistance
-        new_single_u_tube = self.match_effective_borehole_resistance(preliminary)
-
-        return new_single_u_tube
+    def bhtypes_pipe(self) -> BHTCoaxial:
+        k_inner, k_outer = cast(tuple[float, float], self.pipe.k)
+        center = Tube(2.0 * self.r_in_in, 2.0 * self.r_in_out, k_inner, self.pipe.rho_cp, self.roughness)
+        outer = Tube(2.0 * self.r_out_in, 2.0 * self.r_out_out, k_outer, self.pipe.rho_cp, self.roughness)
+        return BHTCoaxial(center, outer)
 
     @staticmethod
     def compute_reynolds_concentric(m_flow_pipe: float, r_a_in: float, r_a_out: float, fluid: Fluid) -> float:
@@ -117,9 +113,3 @@ class CoaxialPipe(GHEDesignerBoreholeWithMultiplePipes):
             "reynolds": {"value": reynold_no, "units": ""},
         }
         return blob
-
-    def concentric_tube_volumes(self) -> tuple[float, float]:
-        # Compute volumes for concentric ghe geometry
-        vol_fluid = PI * ((self.r_in_in**2) + (self.r_out_in**2) - (self.r_in_out**2))
-        vol_pipe = PI * ((self.r_in_out**2) - (self.r_in_in**2) + (self.r_out_out**2) - (self.r_out_in**2))
-        return vol_fluid, vol_pipe

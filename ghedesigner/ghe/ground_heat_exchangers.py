@@ -45,11 +45,8 @@ class GHE:
         self.bhe_type = bhe_type
         self.bhe = get_bhe_object(bhe_type, m_flow_borehole, fluid, borehole, pipe, grout, soil)
 
-        # Equivalent borehole Heat Exchanger
-        self.bhe_eq = self.bhe.to_single()
-
-        # Radial numerical short time step
-        self.bhe_eq.calc_sts_g_functions()
+        # Short-time-step g-functions, by pygsts for the heat exchanger's own geometry
+        self.bhe.calc_sts_g_functions()
 
         # gFunction object
         self.gFunction = g_function
@@ -66,7 +63,7 @@ class GHE:
             self.loading: np.ndarray | None = None
 
             self.hybrid_load = HybridLoad(
-                self.hourly_extraction_ground_loads, self.bhe_eq, self.bhe_eq, start_month, end_month
+                self.hourly_extraction_ground_loads, self.bhe, self.bhe, start_month, end_month
             )
 
             # List of heat pump exiting fluid temperatures
@@ -81,7 +78,6 @@ class GHE:
             "borehole_depth": {"value": self.bhe.borehole.H, "units": "m"},
             "borehole_spacing": {"value": self.b_spacing, "units": "m"},
             "borehole_heat_exchanger": self.bhe.as_dict(),
-            "equivalent_borehole_heat_exchanger": self.bhe_eq.as_dict(),
         }
         return output
 
@@ -96,15 +92,15 @@ class GHE:
         g = combine_sts_lts(
             self.gFunction.log_time,
             g_function_corrected,
-            self.bhe_eq.lntts.tolist(),
-            self.bhe_eq.g.tolist(),
+            self.bhe.lntts.tolist(),
+            self.bhe.g.tolist(),
         )
 
         g_bhw = combine_sts_lts(
             self.gFunction.log_time,
             g_function_corrected,
-            self.bhe_eq.lntts.tolist(),
-            self.bhe_eq.g_bhw.tolist(),
+            self.bhe.lntts.tolist(),
+            self.bhe.g_bhw.tolist(),
         )
 
         return g, g_bhw
@@ -129,7 +125,7 @@ class GHE:
         q_dot_b = np.hstack((0.0, q_dot / float(self.nbh)))
         time_values = np.hstack((0.0, time_values))
 
-        ts = self.bhe_eq.t_s  # (-)
+        ts = self.bhe.t_s  # (-)
         two_pi_k = TWO_PI * self.bhe.soil.k  # (W/m.K)
         h = self.bhe.borehole.H  # (meters)
         tg = self.bhe.soil.ugt  # (Celsius)
@@ -175,10 +171,8 @@ class GHE:
         b = self.b_spacing
         b_over_h = b / self.bhe.borehole.H
 
-        # Solve for equivalent single U-tube
-        self.bhe_eq = self.bhe.to_single()
-        # Update short time step object with equivalent single u-tube
-        self.bhe_eq.calc_sts_g_functions()
+        # Update the short-time-step g-functions for the current geometry
+        self.bhe.calc_sts_g_functions()
         # Combine the short and long-term g-functions. The long term g-function
         # is interpolated for specific B/H and rb/H values.
         g, g_bhw = self.grab_g_function(b_over_h)

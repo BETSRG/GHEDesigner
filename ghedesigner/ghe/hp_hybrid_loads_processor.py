@@ -159,7 +159,6 @@ class ProcessLoads:
         self.hp_data = None
 
         self.bhe = None
-        self.bhe_eq = None
 
         self.mass_flow_rate = None
         self.mass_flow_borehole = None
@@ -308,16 +307,15 @@ class ProcessLoads:
             self.soil,
         )
 
-        self.bhe_eq = self.bhe.to_single()
-        self.bhe_eq.calc_sts_g_functions()
+        self.bhe.calc_sts_g_functions()
 
     def generate_hybrid_ground_loads(self):
         for zone in self.zones:
             zone.q_clg, zone.q_htg = zone.initialize_load_arrays(self.n_years)
             zone.q_rej, zone.q_ext = zone.convert_hp_loads_to_ground_loads()
             zone.generate_hybrid_loads(
-                bhe=self.bhe_eq,
-                radial_numerical=self.bhe_eq,
+                bhe=self.bhe,
+                radial_numerical=self.bhe,
                 start_month=self.start_month,
                 end_month=self.end_month,
             )

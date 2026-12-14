@@ -6,7 +6,7 @@ from pygfunction.boreholes import Borehole
 
 from ghedesigner.constants import DEG_TO_RAD, MONTHS_IN_YEAR
 from ghedesigner.enums import BHType, DesignGeomType, SimCompType, TimestepType
-from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
+from ghedesigner.ghe.boreholes.factory import get_bhe_object
 from ghedesigner.ghe.coordinates import rectangle
 from ghedesigner.ghe.design.base import DesignBase
 from ghedesigner.ghe.design.birectangle import DesignBiRectangle, GeometricConstraintsBiRectangle
@@ -747,7 +747,6 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
     def get_g_function(
         self, ghe_dict: (dict | None) = None, boundary_condition="MIFT"
     ) -> tuple[ndarray, ndarray, ndarray]:
-        # TODO: Create a SingleUTube class or something in order to get the STS stitched up
         if ghe_dict is not None:
             pre_designed = ghe_dict["fixed_borefield"]
             self.configure_geometry(pre_designed, is_pre_designed=True)
@@ -786,12 +785,12 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
             boundary_condition=boundary_condition,
         )
 
-        single_u_bh = SingleUTube(
-            m_flow_borehole, self.fluid, self.pygfunction_borehole, self.pipe, self.grout, self.soil
+        bhe = get_bhe_object(
+            self.pipe.type, m_flow_borehole, self.fluid, self.pygfunction_borehole, self.pipe, self.grout, self.soil
         )
 
-        log_time_sts, g_sts = single_u_bh.calc_sts_g_functions()
-        g_bhw = single_u_bh.g_bhw
+        log_time_sts, g_sts = bhe.calc_sts_g_functions()
+        g_bhw = bhe.g_bhw
 
         g_interp = combine_sts_lts(
             log_time_lts,

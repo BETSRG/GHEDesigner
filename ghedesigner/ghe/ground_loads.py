@@ -6,15 +6,15 @@ import numpy as np
 from scipy.interpolate import interp1d
 
 from ghedesigner.constants import HRS_IN_DAY, MONTHS_IN_YEAR, SEC_IN_HR, TWO_PI
-from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
+from ghedesigner.ghe.boreholes.base import GHEDesignerBoreholeBase
 
 
 class HybridLoad:
     def __init__(
         self,
         raw_loads: list,
-        bhe: SingleUTube,
-        radial_numerical: SingleUTube,
+        bhe: GHEDesignerBoreholeBase,
+        radial_numerical: GHEDesignerBoreholeBase,
         start_month: int,
         end_month: int,
         peaks_every_year=False,

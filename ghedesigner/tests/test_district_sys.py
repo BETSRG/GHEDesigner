@@ -958,9 +958,6 @@ class TestDistrictSys(GHEBaseTest):
         ]
 
         class FakeBhe:
-            def to_single(self):
-                return self
-
             def calc_sts_g_functions(self):
                 pass
 
