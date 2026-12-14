@@ -14,9 +14,9 @@ from ghedesigner.constants import PI, SEC_IN_HR, TWO_PI
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 
-# Short-time-step (STS) g-functions: pygsts' Xu & Spitler finite volumes, at the end of every 2 minute step
-STS_TIME_STEP = 120.0  # [s]
-STS_NUM_POINTS = 30  # points kept, evenly spaced in ln(t/t_s)
+# Short-time-step (STS) g-functions: pygsts' Xu & Spitler model, solved exactly at each of these times
+STS_FIRST_TIME = 120.0  # [s]; the end time is a whole number of these, as for the earlier 2 minute time steps
+STS_NUM_POINTS = 30  # times, evenly spaced in ln(t/t_s)
 
 
 class GHEDesignerBoreholeBase:
@@ -75,32 +75,29 @@ class GHEDesignerBoreholeBase:
     def calc_sts_g_functions(self) -> tuple:
         """Short-time-step g-functions ``(lntts, g)`` from pygsts, for this heat exchanger's own geometry.
 
-        pygsts solves Xu & Spitler's radial model at the end of every ``STS_TIME_STEP``, up to the later of
-        49 h and ``ln(t/t_s) = -8.6`` (or pygsts' range end, if earlier). It is given this borehole's own
-        ``R_b*`` and convective resistance, so the ``R_b*`` subtracted from ``g`` is the one the simulation
-        adds back. Both responses come from one march, resampled to ``STS_NUM_POINTS`` evenly spaced in
-        ``ln(t/t_s)``:
+        pygsts solves Xu & Spitler's radial model directly at each of ``STS_NUM_POINTS`` times, evenly spaced
+        in ``ln(t/t_s)`` from ``STS_FIRST_TIME`` to the later of 49 h and ``ln(t/t_s) = -8.6`` (or pygsts' range
+        end, if earlier): an exact solution in the Laplace domain at each time, with no time step. It is given
+        this borehole's own ``R_b*`` and convective resistance, so the ``R_b*`` subtracted from ``g`` is the
+        one the simulation adds back. Both responses come from one solve:
 
         - ``g``: the fluid response less ``R_b*`` (Yavuzturk & Spitler 1999);
         - ``g_bhw``: the borehole-wall response, no resistance subtracted (Mitchell 2019, Sec. 3.3.5).
         """
         bhe = self.as_bhtypes()
         end_time = max(self.t_s * exp(-8.6), 49.0 * SEC_IN_HR)
-        final_time = min(STS_TIME_STEP * ceil(end_time / STS_TIME_STEP), pygsts.sts_end_time(bhe))
+        final_time = min(STS_FIRST_TIME * ceil(end_time / STS_FIRST_TIME), pygsts.sts_end_time(bhe))
+        lntts = np.linspace(np.log(STS_FIRST_TIME / self.t_s), np.log(final_time / self.t_s), STS_NUM_POINTS)
         options = {
             "fluid_temperature_c": self.fluid.temperature,
-            "method": pygsts.xu_spitler.FiniteVolume(time_step_s=STS_TIME_STEP, final_time_s=final_time),
+            "method": pygsts.xu_spitler.Laplace(lntts),
             "resistance": _FixedResistance(
                 self.calc_effective_borehole_resistance(), self.calc_sts_convective_resistance()
             ),
         }
-        lntts, g, g_bhw = pygsts.sts_g_function(
+        self.lntts, self.g, self.g_bhw = pygsts.sts_g_function(
             bhe, self.fluid.scp_fluid, self.m_flow_borehole, response=("fluid", "borehole_wall"), **options
         )
-
-        self.lntts = np.linspace(lntts[0], lntts[-1], STS_NUM_POINTS)
-        self.g = np.interp(self.lntts, lntts, g)
-        self.g_bhw = np.interp(self.lntts, lntts, g_bhw)
         self.g_sts = interp1d(self.lntts, self.g)
 
         return self.lntts, self.g

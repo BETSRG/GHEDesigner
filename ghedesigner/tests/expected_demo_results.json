@@ -10,7 +10,7 @@
     "number_of_boreholes": 340
   },
   "Network_Sizing_3GHE_6HP_RowWise": {
-    "active_borehole_length": 29612.9883,
+    "active_borehole_length": 29670.9961,
     "number_of_boreholes": 297
   },
   "Network_Sizing_4GHE_10HP_BUPCRS": {
@@ -21,12 +21,18 @@
     "active_borehole_length": 55312.4756,
     "number_of_boreholes": 317
   },
+  "Network_Sizing_Study_3GHE_6HP_BUPCRS_Combinatorial": {
+    "skip_checks": true
+  },
+  "Network_Sizing_Study_3GHE_6HP_BUPCRS_Enumerated": {
+    "skip_checks": true
+  },
   "find_design_bi_rectangle_constrained_single_u_tube": {
-    "active_borehole_length": 134.3916010670856,
+    "active_borehole_length": 134.5048945249435,
     "number_of_boreholes": 71
   },
   "find_design_bi_rectangle_constrained_single_u_tube_loads_path": {
-    "active_borehole_length": 134.3916010670856,
+    "active_borehole_length": 134.5048945249435,
     "number_of_boreholes": 71
   },
   "find_design_bi_rectangle_constrained_single_u_tube_prop_boundary_only": {
@@ -38,11 +44,11 @@
     "number_of_boreholes": 77
   },
   "find_design_bi_rectangle_single_u_tube": {
-    "active_borehole_length": 122.56815094820966,
+    "active_borehole_length": 122.66866626393245,
     "number_of_boreholes": 88
   },
   "find_design_bi_zoned_rectangle_single_u_tube": {
-    "active_borehole_length": 134.8683054998697,
+    "active_borehole_length": 134.98894910747566,
     "number_of_boreholes": 68
   },
   "find_design_near_square_coaxial": {
@@ -74,11 +80,11 @@
     "number_of_boreholes": 121
   },
   "find_design_rowwise_single_u_tube": {
-    "active_borehole_length": 134.08855210347477,
+    "active_borehole_length": 134.20058113796986,
     "number_of_boreholes": 66
   },
   "find_design_rowwise_single_u_tube_prop_boundary_only": {
-    "active_borehole_length": 133.760677916775,
+    "active_borehole_length": 133.86220561281942,
     "number_of_boreholes": 66
   },
   "find_design_simple_system": [
@@ -140,12 +146,6 @@
     "skip_checks": true
   },
   "simulate_2_pipe_3_ghe_6_bldg_district_HOURLY": {
-    "skip_checks": true
-  },
-  "Network_Sizing_Study_3GHE_6HP_BUPCRS_Enumerated": {
-    "skip_checks": true
-  },
-  "Network_Sizing_Study_3GHE_6HP_BUPCRS_Combinatorial": {
     "skip_checks": true
   }
 }

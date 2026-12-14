@@ -56,7 +56,7 @@ def test_fluid_and_borehole_wall_responses(bhe_type):
     bhe = _bhe(bhe_type)
     lntts, g = bhe.calc_sts_g_functions()
     assert lntts.size == bhe.g_bhw.size == 30
-    assert lntts[0] == pytest.approx(np.log(120.0 / bhe.t_s))  # the end of the first 2 minute step
+    assert lntts[0] == pytest.approx(np.log(120.0 / bhe.t_s))  # the first time: 2 minutes
     # The fluid response subtracts R_b*: negative at first, bounded by -2 pi k R_b* (Brussieux & Bernier 2018).
     assert -2 * pi * SOIL.k * bhe.calc_effective_borehole_resistance() < g[0] < 0
     # The wall response starts at zero and closes on the fluid response as the borehole interior reaches steady
@@ -73,16 +73,15 @@ def test_the_sts_uses_the_heat_exchangers_own_resistances(bhe_type):
     """The STS is pygsts' Xu & Spitler model with this heat exchanger's R_b* and convective resistance."""
     bhe = _bhe(bhe_type)
     _, g = bhe.calc_sts_g_functions()
-    lntts, g_direct = pygsts.sts_g_function(
+    _, g_direct = pygsts.sts_g_function(
         bhe.as_bhtypes(),
         FLUID.scp_fluid,
         bhe.m_flow_borehole,
         fluid_temperature_c=FLUID.temperature,
-        method=pygsts.xu_spitler.FiniteVolume(time_step_s=120.0, final_time_s=3600.0),
+        method=pygsts.xu_spitler.Laplace(bhe.lntts),
         resistance=_FixedResistance(bhe.calc_effective_borehole_resistance(), bhe.calc_sts_convective_resistance()),
     )
-    assert lntts[0] == pytest.approx(bhe.lntts[0])
-    assert g_direct[0] == pytest.approx(g[0], abs=1e-12)
+    np.testing.assert_allclose(g_direct, g, rtol=0, atol=1e-12)
 
 
 def test_high_conductivity_grout_needs_no_equivalent_tube():
