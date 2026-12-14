@@ -115,10 +115,10 @@ class GHE:
         t_excess = max(delta_t_max, delta_t_min)
         return t_excess
 
-    def _simulate_detailed(self, q_dot: np.ndarray, time_values: np.ndarray, g: interp1d):
+    def _simulate_detailed(self, q_dot: np.ndarray, time_values: np.ndarray, g: interp1d, g_bhw: interp1d):
         # Perform a detailed simulation based on a numpy array of heat rejection
         # rates, Q_dot (Watts) where each load is applied at the time_value
-        # (seconds). The g-function can interpolate.
+        # (hours).
         # Source: Chapter 2 of Advances in Ground Source Heat Pumps
 
         n = q_dot.size
@@ -129,8 +129,6 @@ class GHE:
         q_dot_b = np.hstack((0.0, q_dot / float(self.nbh)))
         time_values = np.hstack((0.0, time_values))
 
-        q_dot_b_dt = np.hstack(q_dot_b[1:] - q_dot_b[:-1])
-
         ts = self.bhe_eq.t_s  # (-)
         two_pi_k = TWO_PI * self.bhe.soil.k  # (W/m.K)
         h = self.bhe.borehole.H  # (meters)
@@ -139,23 +137,18 @@ class GHE:
         m_dot = self.bhe.m_flow_borehole  # (kg/s)
         cp = self.bhe.fluid.cp  # (J/kg.s)
 
+        load_steps = np.diff(q_dot_b) / h / two_pi_k
         hp_eft: list[float] = []
         delta_tb: list[float] = []
         for i in range(1, n + 1):
-            # Take the last i elements of the reversed time array
-            _time = time_values[i] - time_values[0:i]
-            # _time = time_values_reversed[n - i:n]
-            g_values = g(np.log((_time * SEC_IN_HR) / ts))
-            # Tb = Tg + (q_dt * g)  (Equation 2.12)
-            delta_tb_i = (q_dot_b_dt[0:i] / h / two_pi_k).dot(g_values)
-            # Tf = Tb + q_i * R_b^* (Equation 2.13)
-            tb = tg + delta_tb_i
-            # Bulk fluid temperature
-            tf_bulk = tb + q_dot_b[i] / h * rb
+            elapsed_hours = time_values[i] - time_values[:i]
+            log_time = np.log(elapsed_hours * SEC_IN_HR / ts)
+            delta_tb.append(load_steps[:i].dot(g_bhw(log_time)))
+            # The fluid g-function already subtracts R_b^* from the short-time response.
+            tf_bulk = tg + load_steps[:i].dot(g(log_time)) + q_dot_b[i] / h * rb
             # T_out = T_f - Q / (2 * m_dot cp)  (Equation 2.14)
             tf_out = tf_bulk - q_dot_b[i] / (2 * m_dot * cp)
             hp_eft.append(tf_out)
-            delta_tb.append(delta_tb_i)
 
         return hp_eft, delta_tb
 
@@ -186,15 +179,11 @@ class GHE:
         self.bhe_eq.calc_sts_g_functions()
         # Combine the short and long-term g-functions. The long term g-function
         # is interpolated for specific B/H and rb/H values.
-        g, _ = self.grab_g_function(b_over_h)
+        g, g_bhw = self.grab_g_function(b_over_h)
 
         if method == TimestepType.HYBRID:
             q_dot = self.hybrid_load.load[2:] * 1000.0  # convert to Watts
-            time_values = self.hybrid_load.hour[2:]  # convert to seconds
-            self.times = time_values
-            self.loading = q_dot
-
-            hp_eft, d_tb = self._simulate_detailed(q_dot, time_values, g)
+            self.times = self.hybrid_load.hour[2:]
         elif method == TimestepType.HOURLY:
             n_months = self.end_month - self.start_month + 1
             n_hours = int(n_months / 12.0 * 8760.0)
@@ -209,17 +198,12 @@ class GHE:
             # print("Times:",self.times)
             if len(self.times) == 0:
                 self.times = np.arange(1, n_hours + 1, 1, dtype=np.float64)
-            t = self.times
-            self.loading = q_dot
-
-            hp_eft, d_tb = self._simulate_detailed(q_dot, t, g)
         else:
             raise ValueError("Only hybrid or hourly methods available.")
 
-        self.hp_eft = hp_eft
-        self.dTb = d_tb
-
-        return max(hp_eft), min(hp_eft)
+        self.loading = q_dot
+        self.hp_eft, self.dTb = self._simulate_detailed(q_dot, self.times, g, g_bhw)
+        return max(self.hp_eft), min(self.hp_eft)
 
     def size(
         self, method: TimestepType, max_height: float, min_height: float, design_max_eft: float, design_min_eft: float
