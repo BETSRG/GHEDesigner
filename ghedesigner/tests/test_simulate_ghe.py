@@ -328,7 +328,7 @@ class TestGHE(GHEBaseTest):
 
         self.assert_value_matches_any(
             max_hp_eft,
-            [37.08, 37.458834751053544],
+            [37.1853, 37.458834751053544],
             delta=0.1,
             label="coaxial max HP EFT",
         )

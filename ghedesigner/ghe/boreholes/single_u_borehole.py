@@ -300,8 +300,9 @@ class SingleUTube(GHEDesignerBoreholeBase):
         heat_flux = 1.0
         init_temp = self.init_temp
 
-        time = 1e-12 - 120
+        # time is the end of the current step: the values computed in a step belong to the end of that step
         time_step = 120
+        time = 0.0
 
         _fe_1 = np.zeros(shape=(self.num_cells - 2), dtype=np.double)
         _fe_2 = np.zeros_like(_fe_1)
@@ -381,7 +382,7 @@ class SingleUTube(GHEDesignerBoreholeBase):
 
             lntts.append(log(time / self.t_s))
 
-            if time >= final_time - time_step:
+            if time >= final_time:
                 break
 
         # quickly chop down the total values to a more manageable set

@@ -143,6 +143,8 @@ class GHE:
         for i in range(1, n + 1):
             elapsed_hours = time_values[i] - time_values[:i]
             log_time = np.log(elapsed_hours * SEC_IN_HR / ts)
+            # Both responses use the same time grid. Hold their first values for shorter hybrid peaks.
+            log_time = np.maximum(log_time, g.x[0])
             delta_tb.append(load_steps[:i].dot(g_bhw(log_time)))
             # The fluid g-function already subtracts R_b^* from the short-time response.
             tf_bulk = tg + load_steps[:i].dot(g(log_time)) + q_dot_b[i] / h * rb

@@ -4,10 +4,18 @@ import numpy as np
 import pytest
 
 from ghedesigner.tests.test_base_case import GHEBaseTest
-from ghedesigner.utilities import HPmodel, read_csv_column, validate_nonnegative_loads
+from ghedesigner.utilities import HPmodel, combine_sts_lts, read_csv_column, validate_nonnegative_loads
 
 
 class TestUtilities(GHEBaseTest):
+    def test_g_function_join_uses_long_time_value_at_shared_endpoint(self):
+        curve = combine_sts_lts(
+            log_time_lts=[-8.5, -7.8], g_lts=[3.0, 4.0], log_time_sts=[-9.0, -8.5], g_sts=[1.0, 2.0]
+        )
+
+        np.testing.assert_array_equal(curve.x, [-9.0, -8.5, -7.8])
+        np.testing.assert_array_equal(curve.y, [1.0, 3.0, 4.0])
+
     def test_validate_nonnegative_loads_reports_negative_values(self):
         with pytest.raises(
             ValueError,

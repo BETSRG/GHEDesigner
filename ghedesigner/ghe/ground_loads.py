@@ -246,7 +246,8 @@ class HybridLoad:
             # Take the last i elements of the reversed time array
             _time = hour_time[n] - hour_time[0:n]
             # _time = time_values_reversed[n - i:n]
-            g_values = g_sts(np.log((_time * SEC_IN_HR) / ts))
+            # The short-time g-function starts at the end of its first time step; hold it there for shorter times
+            g_values = g_sts(np.maximum(np.log((_time * SEC_IN_HR) / ts), g_sts.x[0]))
             # Tb = Tg + (q_dt * g)  (Equation 2.12)
             delta_tb_i = (q_dt[0:n] / two_pi_k).dot(g_values)
             # Delta mean heat pump entering fluid temperature
