@@ -78,7 +78,7 @@ def test_the_sts_uses_the_heat_exchangers_own_resistances(bhe_type):
         FLUID.scp_fluid,
         bhe.m_flow_borehole,
         fluid_temperature_c=FLUID.temperature,
-        solver=pygsts.xu_spitler.FiniteVolume(time_step_s=120.0, final_time_s=3600.0),
+        method=pygsts.xu_spitler.FiniteVolume(time_step_s=120.0, final_time_s=3600.0),
         resistance=_FixedResistance(bhe.calc_effective_borehole_resistance(), bhe.calc_sts_convective_resistance()),
     )
     assert lntts[0] == pytest.approx(bhe.lntts[0])

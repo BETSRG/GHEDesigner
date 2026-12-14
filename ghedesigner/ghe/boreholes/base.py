@@ -88,7 +88,7 @@ class GHEDesignerBoreholeBase:
         final_time = min(STS_TIME_STEP * ceil(end_time / STS_TIME_STEP), pygsts.sts_end_time(bhe))
         options = {
             "fluid_temperature_c": self.fluid.temperature,
-            "solver": pygsts.xu_spitler.FiniteVolume(time_step_s=STS_TIME_STEP, final_time_s=final_time),
+            "method": pygsts.xu_spitler.FiniteVolume(time_step_s=STS_TIME_STEP, final_time_s=final_time),
             "resistance": _FixedResistance(
                 self.calc_effective_borehole_resistance(), self.calc_sts_convective_resistance()
             ),
