@@ -268,6 +268,23 @@ class SingleUTube(GHEDesignerBoreholeBase):
 
         radial_cells = self.fill_radial_cells(resist_f_effective, resist_pg_effective)
 
+        # The borehole wall is the face between the last grout cell and the first soil cell. Its temperature
+        # follows from the two cell-center temperatures, weighted by the half-cell conductances on either side
+        # (the same conductances that couple the two cells in the solver).
+        grout_idx = self.bh_wall_idx - 1
+        soil_idx = self.bh_wall_idx
+        conductance_grout = (
+            TWO_PI
+            * radial_cells[CellProps.K, grout_idx]
+            / log(self.r_borehole / radial_cells[CellProps.R_CENTER, grout_idx])
+        )
+        conductance_soil = (
+            TWO_PI
+            * radial_cells[CellProps.K, soil_idx]
+            / log(radial_cells[CellProps.R_CENTER, soil_idx] / self.r_borehole)
+        )
+        weight_grout = conductance_grout / (conductance_grout + conductance_soil)
+
         if final_time is None:
             final_time = self.calc_time_in_sec
 
@@ -357,7 +374,10 @@ class SingleUTube(GHEDesignerBoreholeBase):
             g.append(self.c_0 * ((radial_cells[CellProps.TEMP, 0] - init_temp) / heat_flux - resist_bh_effective))
 
             # compute g-functions at bh wall
-            bh_wall_temp = radial_cells[CellProps.TEMP, self.bh_wall_idx]
+            bh_wall_temp = (
+                weight_grout * radial_cells[CellProps.TEMP, grout_idx]
+                + (1.0 - weight_grout) * radial_cells[CellProps.TEMP, soil_idx]
+            )
             g_bhw.append(self.c_0 * ((bh_wall_temp - init_temp) / heat_flux))
 
             lntts.append(log(time / self.t_s))

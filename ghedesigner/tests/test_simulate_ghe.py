@@ -1,3 +1,6 @@
+from math import log
+
+from ghedesigner.constants import SEC_IN_HR, TWO_PI
 from ghedesigner.enums import BHType, TimestepType
 from ghedesigner.ghe.boreholes.core import Borehole
 from ghedesigner.ghe.coordinates import rectangle
@@ -5,6 +8,7 @@ from ghedesigner.ghe.gfunction import calc_g_func_for_multiple_lengths
 from ghedesigner.ghe.ground_heat_exchangers import GHE
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
+from ghedesigner.output.manager import _get_loading_data
 from ghedesigner.tests.test_base_case import GHEBaseTest
 from ghedesigner.utilities import eskilson_log_times
 
@@ -120,6 +124,57 @@ class TestGHE(GHEBaseTest):
 
         # Process loads from file
         self.hourly_extraction_ground_loads = self.get_atlanta_loads()
+
+    def test_reported_temperatures_after_one_hour_heat_pulse(self):
+        borehole = Borehole(borehole_height=self.H, burial_depth=self.D, borehole_radius=self.dia / 2)
+        g_function = calc_g_func_for_multiple_lengths(
+            self.B,
+            [self.H],
+            borehole.r_b,
+            self.D,
+            self.m_flow_borehole,
+            BHType.SINGLEUTUBE,
+            self.log_time,
+            [(0.0, 0.0)],
+            self.fluid,
+            self.pipe_s,
+            self.grout,
+            self.soil,
+        )
+        pulse_watts = 5000.0
+        self.hourly_extraction_ground_loads[:2] = [-pulse_watts, 0.0]
+        ghe = GHE(
+            0.5,
+            self.B,
+            BHType.SINGLEUTUBE,
+            self.fluid,
+            borehole,
+            self.pipe_s,
+            self.grout,
+            self.soil,
+            g_function,
+            1,
+            12,
+            self.hourly_extraction_ground_loads,
+        )
+        ghe.simulate(TimestepType.HOURLY)
+
+        g, g_bhw = ghe.grab_g_function(self.B / self.H)
+        t1 = log(SEC_IN_HR / ghe.bhe_eq.t_s)
+        t2 = log(2 * SEC_IN_HR / ghe.bhe_eq.t_s)
+        scale = pulse_watts / (self.H * TWO_PI * self.soil.k)
+        fluid_offset = pulse_watts * (
+            ghe.bhe.calc_effective_borehole_resistance() / self.H - 1 / (2 * self.m_flow_borehole * self.fluid.cp)
+        )
+
+        # Each timestep has a before and an after row in TimeDependentValues.csv.
+        header, _, pulse_end, _, recovery_end = _get_loading_data(ghe, "GHE")[:5]
+        fluid_column = header.index("GHE: Exiting Fluid Temperature [C]")
+        wall_column = header.index("GHE: Borehole Wall Temperature [C]")
+        self.assertAlmostEqual(pulse_end[fluid_column], self.soil.ugt + scale * g(t1) + fluid_offset)
+        self.assertAlmostEqual(recovery_end[fluid_column], self.soil.ugt + scale * (g(t2) - g(t1)))
+        self.assertAlmostEqual(pulse_end[wall_column], self.soil.ugt + scale * g_bhw(t1))
+        self.assertAlmostEqual(recovery_end[wall_column], self.soil.ugt + scale * (g_bhw(t2) - g_bhw(t1)))
 
     def test_single_u_tube(self):
         # Define a borehole

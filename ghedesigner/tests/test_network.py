@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -78,6 +79,54 @@ def test_mass_flow_driven_solver_requires_a_controller_for_each_cycle() -> None:
 
     solution = graph.solve_hydraulics(1000.0, 0.001, controlled_flows={"ab": 0.5})
     assert solution.branch_flows == pytest.approx({"ab": 0.5, "bc": 0.5, "ca": 0.5})
+
+
+@pytest.mark.parametrize(("far_flow", "near_drop"), [(1.0, 0.0), (1.0, 20_000.0), (0.0, 0.0)])
+def test_two_pipe_pump_head_serves_most_resistive_active_field(far_flow: float, near_drop: float) -> None:
+    stations = ["far", "near", "building"]
+    data = {
+        "type": "two_pipe",
+        "stations": [{"component_id": name} for name in stations],
+        "segments": [
+            {
+                "id": f"{start}_main",
+                "from_component_id": start,
+                "to_component_id": end,
+                "length_m": 10.0,
+                "diameter_m": 0.05,
+                "surface_roughness_m": 1e-6,
+                "minor_loss_coefficient": 0.0,
+            }
+            for start, end in pairwise(stations)
+        ],
+        "component_pumps": {"building": "pump"},
+        "pumps": {"pump": {"wire_to_water_efficiency_fraction": 0.5}},
+    }
+    graph = compile_network(
+        data,
+        {
+            "far": BranchType.GROUND_HEAT_EXCHANGER,
+            "near": BranchType.GROUND_HEAT_EXCHANGER,
+            "building": BranchType.BUILDING,
+        },
+        {
+            "ground_heat_exchangers": {
+                "near": {
+                    "hydraulics": {
+                        "type": "passive",
+                        "reference_mass_flow_rate_kg_per_s": 1.0,
+                        "reference_pressure_drop_pa": near_drop,
+                    }
+                }
+            }
+        },
+    )
+    flow = far_flow + 1.0
+    graph.solve_hydraulics(1000.0, 0.001, {"__far_device": far_flow, "__near_device": 1.0, "__building_device": flow})
+    near_pipes = 2 * graph.branches["near_main_supply"].passive_pressure_drop(flow, 1000.0, 0.001)
+    far_pipes = 2 * graph.branches["far_main_supply"].passive_pressure_drop(far_flow, 1000.0, 0.001)
+    expected_head = near_pipes + max(far_pipes, near_drop)
+    assert graph.branches["__building_device"].pump_power == pytest.approx(flow * expected_head / (1000.0 * 0.5))
 
 
 def test_compact_one_pipe_generates_zero_loss_station_bypasses() -> None:

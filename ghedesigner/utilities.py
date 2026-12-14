@@ -12,6 +12,7 @@ from scipy.interpolate import interp1d
 from scipy.optimize import brentq
 
 from ghedesigner.constants import SIMULATION_CONSTANT_COP_COOLING_OFFSET, SIMULATION_CONSTANT_COP_HEATING_OFFSET
+from ghedesigner.enums import SimCompType
 
 
 # Time functions
@@ -373,6 +374,32 @@ def validate_nonnegative_loads(loads, load_type: str, building_name: str) -> np.
             f"({values[first_index]:g} W), minimum {values[negative_indices].min():g} W."
         )
     return values
+
+
+def get_building_loads(building_name: str, data: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Read one year of building loads as non-negative heating and cooling series."""
+    if "total_load_source" in data:
+        signed = np.asarray(
+            get_loads(building_name, SimCompType.HEAT_PUMP.name, data["total_load_source"]), dtype=float
+        )
+        return np.maximum(signed, 0.0), np.maximum(-signed, 0.0)
+
+    def read_mode(mode: str) -> np.ndarray | None:
+        source = data.get(f"{mode}_load_source")
+        if source is None:
+            return None
+        loads = get_loads(building_name, SimCompType.HEAT_PUMP.name, source)
+        return validate_nonnegative_loads(loads, mode, building_name)
+
+    heating = read_mode("heating")
+    cooling = read_mode("cooling")
+    if heating is None:
+        if cooling is None:
+            raise ValueError(f"Building '{building_name}' has no heating or cooling load.")
+        heating = np.zeros_like(cooling)
+    if cooling is None:
+        cooling = np.zeros_like(heating)
+    return heating, cooling
 
 
 def absolutize_file_paths(json_path: Path, inplace: bool = False) -> dict:

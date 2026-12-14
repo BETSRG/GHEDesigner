@@ -27,4 +27,7 @@ class TestRadialNumericalBorehole(unittest.TestCase):
         self.assertAlmostEqual(-1.180, bh.g[0], delta=0.001)
         self.assertAlmostEqual(2.217, bh.g[-1], delta=0.001)
         self.assertAlmostEqual(0.0, bh.g_bhw[0], delta=0.001)
-        self.assertAlmostEqual(2.094, bh.g_bhw[-1], delta=0.001)
+        self.assertAlmostEqual(2.219, bh.g_bhw[-1], delta=0.001)
+        # By the end of the short-time range the borehole interior is near steady state, so the fluid
+        # g-function (which subtracts R_b*) and the borehole-wall g-function nearly coincide
+        self.assertAlmostEqual(bh.g[-1], bh.g_bhw[-1], delta=0.005)
