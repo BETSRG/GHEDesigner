@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+from bisect import bisect_left
 from collections.abc import Callable
 from json import dumps, loads
 from math import sqrt
@@ -260,25 +261,9 @@ def float_tuple_to_string(float_tuple):
 
 
 def combine_sts_lts(log_time_lts: list, g_lts: list, log_time_sts: list, g_sts: list) -> interp1d:
-    # make sure the short time step doesn't overlap with the long time step
-    max_log_time_sts = max(log_time_sts)
-    min_log_time_lts = min(log_time_lts)
-
-    if max_log_time_sts < min_log_time_lts:
-        log_time = log_time_sts + log_time_lts
-        g = g_sts + g_lts
-    else:
-        # find where to stop in sts
-        i = 0
-        value = log_time_sts[i]
-        while value <= min_log_time_lts:
-            i += 1
-            value = log_time_sts[i]
-        log_time = log_time_sts[0:i] + log_time_lts
-        g = g_sts[0:i] + g_lts
-    g = interp1d(log_time, g)
-
-    return g
+    """Use the long-time response from its first sample onward."""
+    sts_stop = bisect_left(log_time_sts, min(log_time_lts))
+    return interp1d(log_time_sts[:sts_stop] + log_time_lts, g_sts[:sts_stop] + g_lts)
 
 
 def write_json(write_path: Path, input_dict: dict, indent: int = 2) -> None:

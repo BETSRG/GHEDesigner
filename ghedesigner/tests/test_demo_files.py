@@ -1,5 +1,5 @@
 import csv
-from json import loads
+from json import dumps, loads
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +8,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 from ghedesigner.main import run
+from ghedesigner.utilities import eskilson_log_times
 
 # results can be updated with the update_demo_results.py file in /scripts
 # entries may contain one expected result or a list of accepted results for
@@ -89,6 +90,26 @@ def test_pre_designed_ghe_does_not_require_loads(tmp_path: Path, capsys: pytest.
     assert "Bad load specified" not in captured.out
     assert (tmp_path / "Gfunction.csv").is_file()
     assert (tmp_path / "SimulationSummary.json").is_file()
+
+
+@pytest.mark.parametrize("height", [88.3328195568267, 88.32], ids=["touching", "overlapping"])
+def test_pre_designed_ghe_exports_joined_time_grid(tmp_path: Path, height: float) -> None:
+    demo = loads((Path(__file__).parents[2] / "demos" / "pre_designed_manual.json").read_text())
+    # At this soil diffusivity the 49-hour endpoint meets or passes the first long-time sample.
+    demo["soil"]["thermal_conductivity_w_per_m_k"] = 2
+    demo["soil"]["volumetric_heat_capacity_j_per_m3_k"] = 2_000_000
+    demo["ground_heat_exchangers"]["ghe1"]["fixed_borefield"]["active_borehole_length_m"] = height
+    input_path = tmp_path / "pre_designed.json"
+    input_path.write_text(dumps(demo))
+    assert run(input_file_path=input_path, output_directory=tmp_path) == 0
+
+    log_time, fluid_g, wall_g = np.loadtxt(tmp_path / "Gfunction.csv", delimiter=",", skiprows=1, unpack=True)
+    long_times = eskilson_log_times()
+    assert np.all(np.diff(log_time) > 0)
+    long_time_rows = log_time >= long_times[0]
+    np.testing.assert_array_equal(log_time[long_time_rows], long_times)
+    np.testing.assert_array_equal(fluid_g[long_time_rows], wall_g[long_time_rows])
+    assert fluid_g[0] != wall_g[0]
 
 
 @pytest.mark.parametrize("demo_file_path", get_test_input_files(), ids=lambda f: "Demo: " + f.stem)

@@ -1,7 +1,7 @@
 from time import time
 from typing import cast
 
-from numpy import array, average, clip, exp, ndarray
+from numpy import average, clip, exp, ndarray
 from pygfunction.boreholes import Borehole
 
 from ghedesigner.constants import DEG_TO_RAD, MONTHS_IN_YEAR
@@ -807,11 +807,7 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
             g_bhw.tolist(),
         )
 
-        log_time_to_write = array(log_time_sts.tolist() + log_time_lts)
-        g_to_write = g_interp(log_time_to_write)
-        g_bhw_to_write = g_bhw_interp(log_time_to_write)
-
-        return log_time_to_write, g_to_write, g_bhw_to_write
+        return g_interp.x, g_interp.y, g_bhw_interp.y
 
     # def write_input_file(self, output_file_path: Path, simulation_parameters:
     # SimulationParameters) -> None:
