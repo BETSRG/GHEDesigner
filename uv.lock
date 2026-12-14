@@ -518,7 +518,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "numpy", specifier = "<2.4" },
     { name = "pygfunction", specifier = ">=2.3.1" },
-    { name = "pygsts", specifier = ">=0.1.0,<0.2" },
+    { name = "pygsts", specifier = ">=0.2.0,<0.3" },
     { name = "scipy", specifier = ">=1.15.3" },
     { name = "secondarycoolantprops", specifier = ">=1.5" },
 ]
@@ -1378,7 +1378,7 @@ wheels = [
 
 [[package]]
 name = "pygsts"
-version = "0.1.0"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bhtypes" },
@@ -1387,9 +1387,9 @@ dependencies = [
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "secondarycoolantprops" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ce/ef/2626c573e8f355d907b3d56de0781801d15f098a85a67337d67979266cb5/pygsts-0.1.0.tar.gz", hash = "sha256:1d3f452fdaba9bb383f9d7c965169cf0c9783643c229bb10b29c95f27820fa20", size = 38651, upload-time = "2026-12-14T18:26:04.55Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/00/0b/1dd4af7f4a1e72b960b074dd4a2a3b5edc78206d8697f50dff5debefdb65/pygsts-0.2.0.tar.gz", hash = "sha256:76861fd1c9bed596790b6959e5d564cfbe501fc96a19eff3a30dc90e0fd94a19", size = 39352, upload-time = "2026-12-14T19:08:34.505Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/51/d4/30ae0e779b369dd84b1f35993b7a08e96c1ec04705c95263f5acd73186eb/pygsts-0.1.0-py3-none-any.whl", hash = "sha256:61c04abb722afea778c6f3216b10285309228f686d412203c090036281d9b86c", size = 44329, upload-time = "2026-12-14T18:26:03.311Z" },
+    { url = "https://files.pythonhosted.org/packages/15/e5/1ce2db6163cdc6eb89a3aad22a63d52ad1687618033ca795a49b95018bc2/pygsts-0.2.0-py3-none-any.whl", hash = "sha256:afe76203ab1e06c7ea21ba8e34a920a40720d7126a3b1392c5c5bfc26a67a87c", size = 45031, upload-time = "2026-12-14T19:08:33.378Z" },
 ]
 
 [[package]]

@@ -78,7 +78,8 @@ class GHEDesignerBoreholeBase:
         pygsts solves Xu & Spitler's radial model at the end of every ``STS_TIME_STEP``, up to the later of
         49 h and ``ln(t/t_s) = -8.6`` (or pygsts' range end, if earlier). It is given this borehole's own
         ``R_b*`` and convective resistance, so the ``R_b*`` subtracted from ``g`` is the one the simulation
-        adds back. Two responses are kept, resampled to ``STS_NUM_POINTS`` evenly spaced in ``ln(t/t_s)``:
+        adds back. Both responses come from one march, resampled to ``STS_NUM_POINTS`` evenly spaced in
+        ``ln(t/t_s)``:
 
         - ``g``: the fluid response less ``R_b*`` (Yavuzturk & Spitler 1999);
         - ``g_bhw``: the borehole-wall response, no resistance subtracted (Mitchell 2019, Sec. 3.3.5).
@@ -93,9 +94,8 @@ class GHEDesignerBoreholeBase:
                 self.calc_effective_borehole_resistance(), self.calc_sts_convective_resistance()
             ),
         }
-        lntts, g = pygsts.sts_g_function(bhe, self.fluid.scp_fluid, self.m_flow_borehole, **options)
-        _, g_bhw = pygsts.sts_g_function(
-            bhe, self.fluid.scp_fluid, self.m_flow_borehole, response="borehole_wall", **options
+        lntts, g, g_bhw = pygsts.sts_g_function(
+            bhe, self.fluid.scp_fluid, self.m_flow_borehole, response=("fluid", "borehole_wall"), **options
         )
 
         self.lntts = np.linspace(lntts[0], lntts[-1], STS_NUM_POINTS)

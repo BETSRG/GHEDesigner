@@ -19,7 +19,7 @@ dependencies = [
     "jsonschema>=4.26.0",
     "numpy<2.4",
     "pygfunction>=2.3.1",
-    "pygsts>=0.1.0,<0.2",
+    "pygsts>=0.2.0,<0.3",
     "scipy>=1.15.3",
     "secondarycoolantprops>=1.5",
 ]
