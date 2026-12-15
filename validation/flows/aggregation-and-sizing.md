@@ -1,6 +1,6 @@
 # Load aggregation, district sizing and parametric studies
 
-Run from the repository root. The measurements below use solver commit `8ed5f6e4`. The script generates its reports in a temporary directory and compares them before deleting them.
+Run from the repository root. The script generates its reports in a temporary directory and compares them before deleting them.
 
 ```sh
 uv run python validation/flows/check_designs.py
@@ -16,11 +16,11 @@ Each pair uses the same geometry, loads and 8,760 hourly intervals. The direct m
 | One field, temperature-dependent heat pump                    |                1,658.133 |                    1,658.096 |                                             0.0028 |
 | Three fields, six buildings, horizontal pipes, daily shutdown |              439,347.719 |                  439,347.719 |                                             0.0259 |
 
-- **One field.** The hand-calculated ground loads are +3,000, −4,000, −1,000 and 0 W, repeated for the year. The independent borefield calculation convolves changes in W/m with the field's unit-step ground response, then applies the borehole resistance to the current load. It matches every circulating hour of the direct solution within 1e-9 °C. The aggregated solution also matches over its initial nine one-hour bins. At the final solve the bins contain −39.42 MJ/m, equal to the signed integral of the completed intervals.
+- **One field.** The hand-calculated ground loads are +3,000, −4,000, −1,000 and 0 W, repeated for the year. The independent borefield calculation convolves changes in W/m with the field's unit-step ground response, then applies the borehole resistance to the current load. It matches every circulating hour of the direct solution within 1e-9 °C. The aggregated solution also matches over its initial nine one-hour bins. At the first restart after an idle hour, both methods give a mean borefield fluid temperature of 19.228441 °C. At the final solve the bins contain −39.42 MJ/m, equal to the signed integral of the completed intervals.
 - **Temperature-dependent heat pump.** The one-building demo uses an inlet-temperature performance map. The check recalculates compressor power from each solved inlet temperature and commanded mass flow from the preceding inlet temperature and the capacity curve. Aggregation changed annual electricity by −0.037 kWh.
 - **Horizontal pipes.** The Baltimore horizontal-pipe loads are set to zero in the last hour of every day. Each branch must balance advected heat, ground exchange and the change in fluid storage through shutdown and restart. Maximum branch imbalance was 2.27e-9 W across both methods. The fixed-COP cases reproduced the same annual electricity at the CSV precision.
 
-The comparison permits a peak building temperature difference of 0.5 °C and a relative electricity difference of 0.1% for the performance-map case. These are regression thresholds for these inputs. The separate conservation checks use 1e-9 kg/s at each node and 1e-5 W at each branch.
+For these inputs, the comparison permits a peak building temperature difference of 0.5 °C and a relative electricity difference of 0.1% for the performance-map case. The separate conservation checks use 1e-9 kg/s at each node and 1e-5 W at each branch.
 
 ## 2. Size a district and replay the selected geometry
 
@@ -67,9 +67,3 @@ The two shipped parametric studies hold the borefield and header reference head 
 | 40 mm                  |               5.560 |                         33.750 |                          33.895 |                          22.879 |
 
 At this design point, increasing the diameter reduces pump demand by 10.871 W when the reference head reflects the new borehole loss. The header allowance is inferred for this sensitivity calculation. Annual pumping estimates for a proposed design require its own borefield and header reference head.
-
-## Issues corrected
-
-1. **Borefield history during shutdown.** With circulation stopped every fourth hour, the aggregated history held −19.71 MJ/m instead of −39.42 MJ/m. The direct solver also missed a load change. The field now advances the previous interval's load on every step, including zero-flow steps. Both methods reproduced the expected 19.228441 °C mean borefield fluid temperature at the first restart.
-2. **State carried between district sizing trials.** The fixed field accumulated old load changes across height trials. Control temperatures and exchanger hysteresis could also carry into the first step. Before the fix, the mixed row-wise sizing result reported a 233.45 °C limit violation, while a fresh run of the same geometry met the limit. Each trial now starts from its initial control state and builds its own load history. The corrected search and replay agree on the feasible design in the table.
-3. **Stored heat in stagnant horizontal pipes.** With a four-hour shutdown cycle, one horizontal branch had 6.64 W of unexplained storage change in the first idle hour. The zero-flow equations set ground exchange to zero and assigned the upstream node temperature to the entire segment. Stagnant segments now exchange heat with the soil and evolve according to their own thermal capacity. The regression test checks each segment of both isolated and coupled pipes.

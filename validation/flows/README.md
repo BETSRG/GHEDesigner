@@ -25,7 +25,7 @@ The standalone load converter reproduced all four values at every repetition. Th
 
 ## Increase system complexity
 
-Results below use solver commit `8ed5f6e4`. Each imbalance is the largest absolute residual over all nodes or branches and all time steps. The electricity difference compares the integral reconstructed from the CSV with the system's full-precision total.
+Each imbalance is the largest absolute residual over all nodes or branches and all time steps. The electricity difference compares the integral reconstructed from the CSV with the system's full-precision total.
 
 | District case                                              | Steps | Node mass imbalance (kg/s) | Branch heat imbalance (W) | Pumping (kWh) | Total electricity (kWh) | Electricity difference (Wh) |
 | ---------------------------------------------------------- | ----: | -------------------------: | ------------------------: | ------------: | ----------------------: | --------------------------: |
@@ -46,18 +46,12 @@ Results below use solver commit `8ed5f6e4`. Each imbalance is the largest absolu
 - **Pump power.** Sum losses around the one-pipe loop. On two-pipe networks, sum signed losses along both mains to each station, find the governing active field, and add the operating equipment loss at each building. Convert the required head to electrical power using volume flow and the applicable wire-to-water efficiency. Separately check local field pumps against their configured reference heads and minimum circulation. Reconcile building and field subtotals, distribution pump power and the network total at every interval.
 - **Energy.** Compare integrated heating and cooling with the original hourly series, allowing a relative tolerance of 1e-8 for hybrid aggregation. For annual electricity, sum all compressor powers and the network pump total once per interval. Multiply by the interval lengths reconstructed from the CSV elapsed hours. The tolerance accounts for four-decimal rounding of power and time.
 
-## Hydraulic corrections
+## Hydraulic validation cases
 
-The one-pipe exchanger regression sends 1 kg/s through an exchanger with a 20 kPa design loss and zero flow through its parallel bypass. With another 8 kPa in the main, a density of 1,000 kg/m³ and 50% pump efficiency, the expected input is 56 W. The old pressure calculation let the closed bypass halve the exchanger loss. The corrected solver recovers the full 28 kPa around the loop. In the annual case, adding the 20 kPa reference loss and a fitting with loss coefficient 2 increases electricity by 1,711.024 kWh.
+In the one-pipe design-point check, 1 kg/s flows through the exchanger and its parallel bypass is closed. The exchanger drops 20 kPa and the main drops 8 kPa. At a fluid density of 1,000 kg/m³, the volume flow is 0.001 m³/s. The pump therefore delivers 28 W of hydraulic power and draws 56 W at 50% efficiency. In the annual exchanger study, the case with a 20 kPa reference loss and a fitting loss coefficient of 2 uses 1,711.024 kWh more electricity than the case without those losses.
 
-The Baltimore two-pipe building pumps previously supplied only the pressure rise between their network taps. Including the governing heat pump's 25 kPa equipment loss adds 4,451.8 kWh to annual pump electricity. The corrected building pumps consume 6,117.605 kWh and the field pumps consume 3,035.362 kWh, giving 9,152.967 kWh of pumping for the year. At each interval the check adds the signed tap rise to the equipment loss, limits the required pump rise to zero or greater, and applies the network pump efficiency once.
+In the Baltimore two-pipe case, each building pump supplies the governing heat pump's 25 kPa equipment loss plus the signed pressure rise between the supply and return taps. The check uses a minimum pump rise of zero and the network pump's wire-to-water efficiency. The building pumps consume 6,117.605 kWh and the field pumps consume 3,035.362 kWh, giving 9,152.967 kWh of pumping for the year.
 
-A separate low-flow regression checks the signed laminar pressure drop against Poiseuille flow in both directions at Reynolds number 0.1. The previous lower bound of 1 on Reynolds number understated friction by a factor of ten at that point.
-
-## Heat balance correction
-
-On `cleanups`, the one-field variable-COP case had a peak building heat imbalance of 0.04171 W. The Baltimore two-pipe case reached 28.79433 W at elapsed hour 2,886 in `building1_htg_clg`. The thermal matrix used a tangent to the performance curve at the preceding inlet temperature. The power calculation evaluated the bounded curve at the newly solved inlet temperature.
-
-The thermal solve now uses that tangent for its initial estimate and updates active heat-pump rows until their heat balances close at the solved inlet. Ground and pipe history advance once per time step. Eleven rows changed at the stored precision in the one-field regression CSV.
+A separate pipe check compares the pressure drop in both flow directions with the signed Poiseuille prediction at a Reynolds number of 0.1.
 
 These checks establish numerical conservation and reporting consistency for the listed cases. Calibration against measured plant performance is a separate validation task.
