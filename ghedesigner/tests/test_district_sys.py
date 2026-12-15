@@ -1438,6 +1438,14 @@ class TestDistrictSys(GHEBaseTest):
         system = GHEHPSystem(f_path_json)
         system.size_and_simulate()
         self.assert_simulation_output_matches_baseline(system, "simulate_1_pipe_1_ghe_1_bldg_district.csv")
+        building = system.buildings[0]
+        building.calc_energy()
+        np.testing.assert_allclose(
+            building.mass_bldg_array * system.fluid.cp * (building.t_in - building.t_out),
+            building.htg_vals - building.clg_vals - building.power_hp_tot,
+            atol=1e-6,
+            rtol=0,
+        )
 
     def test_building_excess_uses_only_supplied_eft_limits(self):
         path = self.demos_path / "simulate_2_pipe_3_ghe_6_bldg_district_HOURLY.json"

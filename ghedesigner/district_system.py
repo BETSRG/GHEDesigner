@@ -3066,6 +3066,7 @@ class GHEHPSystem:
     def _solve_network_thermal(self, idx_timestep: int, detailed: bool) -> None:
         matrix_rows: list[np.ndarray] = []
         matrix_rhs: list[float] = []
+        map_rows: list[tuple[int, Building, int, int]] = []
         self._append_network_node_equations(matrix_rows, matrix_rhs, idx_timestep)
 
         for branch in self.network_graph.branches.values():
@@ -3074,6 +3075,8 @@ class GHEHPSystem:
             outlet_index = self.network_branch_outlet_index[branch.id]
             if branch.branch_type == BranchType.BUILDING:
                 building = cast(Building, self.component_by_id[branch.component_id])
+                if not building.constant_cop and abs(branch.mass_flow) > FLOW_TOLERANCE:
+                    map_rows.append((len(matrix_rows), building, upstream_index, outlet_index))
                 self._append_network_building_equation(
                     branch,
                     building,
@@ -3134,8 +3137,8 @@ class GHEHPSystem:
                 "Network thermal matrix contains non-finite values "
                 f"at matrix rows {invalid_matrix_rows} and right-hand-side rows {invalid_rhs_rows}."
             )
-        solution = np.linalg.solve(matrix, rhs)
         result_index = idx_timestep - 1
+        solution = self._solve_thermal_matrix(matrix, rhs, map_rows, result_index)
 
         for node_id, temperature_index in self.network_node_temp_index.items():
             self.network_node_temperatures[node_id][result_index] = solution[temperature_index]
@@ -3181,6 +3184,30 @@ class GHEHPSystem:
                     horizontal.dtheta_seg[segment_number, idx_timestep] = theta - previous_theta
                 if detailed:
                     horizontal.t_out[idx_timestep] = horizontal.t_out_seg[-1, idx_timestep]
+
+    @staticmethod
+    def _solve_thermal_matrix(
+        matrix: np.ndarray, rhs: np.ndarray, map_rows: list[tuple[int, Building, int, int]], result_index: int
+    ) -> np.ndarray:
+        """Close each building's heat balance against its bounded performance curves at the solved inlet."""
+        # The first solve uses the previous inlet. Update only building rows so ground and pipe history advance once.
+        for _ in range(12):
+            solution = np.linalg.solve(matrix, rhs)
+            converged = True
+            for row, building, inlet, outlet in map_rows:
+                temperature = solution[inlet]
+                slope, intercept = building.calc_r1_r2(temperature, result_index)
+                capacity_rate = -matrix[row, outlet]
+                residual = capacity_rate * (temperature - solution[outlet]) + slope * temperature + intercept
+                load = building.htg_vals[result_index] + building.clg_vals[result_index]
+                if abs(residual) <= 1e-7 + 1e-12 * load:
+                    continue
+                matrix[row, inlet] = capacity_rate + slope
+                rhs[row] = -intercept
+                converged = False
+            if converged:
+                return solution
+        raise ValueError(f"Heat pump heat balance did not converge at time step {result_index + 1}.")
 
     def _mass_flow_driven_prescriptions(self, building_flows: dict[str, float]) -> tuple[dict[str, float], float]:
         """Create prescribed branch flows without using pressure to allocate flow."""
