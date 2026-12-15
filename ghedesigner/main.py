@@ -1,6 +1,9 @@
 #!/usr/bin/env python
+import json
+import os
 import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -8,27 +11,32 @@ import click
 from jsonschema.exceptions import ValidationError
 
 from ghedesigner.constants import INPUT_VERSION, MONTHS_IN_YEAR, VERSION
-from ghedesigner.district_parametric_study import SystemParametricStudySupervisor
+from ghedesigner.district_parametric_study import SystemParametricStudySupervisor, best_design_output_paths
 from ghedesigner.district_system import DesignUnmetError, GHEHPSystem
 from ghedesigner.enums import TimestepType
 from ghedesigner.ghe.manager import GroundHeatExchanger
 from ghedesigner.heat_pump_fixed_cop import HeatPumpFixedCOP
 from ghedesigner.output.json_serializer import JsonSerializer
-from ghedesigner.output.manager import OutputManager
+from ghedesigner.output.manager import OutputManager, standalone_output_paths
 from ghedesigner.utilities import (
+    PROTECTED_PATHS_ENV,
     LoadCsvError,
+    OutputPathError,
+    check_output_paths,
+    iter_load_csv_sources,
     load_input_file,
     write_idf,
 )
 from ghedesigner.validate import validate_input_file
 
 
-def run(input_file_path: Path, output_directory: Path) -> int:
+def run(input_file_path: Path, output_directory: Path, protected_paths: Iterable[Path] = ()) -> int:
     """
     Worker function to run simulation.
 
     :param input_file_path: path to input file. Input file must exist.
     :param output_directory: path to write output files. Output directory must be a valid path.
+    :param protected_paths: other existing files that outputs must not overwrite.
     """
 
     # validate inputs against the schema before doing anything
@@ -38,13 +46,13 @@ def run(input_file_path: Path, output_directory: Path) -> int:
         return 1
 
     try:
-        return _run_validated_input(input_file_path, output_directory)
-    except (LoadCsvError, DesignUnmetError) as error:
+        return _run_validated_input(input_file_path, output_directory, protected_paths)
+    except (OutputPathError, LoadCsvError, DesignUnmetError) as error:
         print(error, file=sys.stderr)
         return 1
 
 
-def _run_validated_input(input_file_path: Path, output_directory: Path) -> int:
+def _run_validated_input(input_file_path: Path, output_directory: Path, extra_protected_paths: Iterable[Path]) -> int:
     # read all inputs into a dict
     full_inputs = load_input_file(input_file_path)
 
@@ -52,6 +60,18 @@ def _run_validated_input(input_file_path: Path, output_directory: Path) -> int:
     if input_file_version != INPUT_VERSION:
         print(f"Bad input file version; supported version is: {INPUT_VERSION}")
         return 1
+
+    protected_paths = {*extra_protected_paths} | {
+        Path(source["file_path"]) for _, _, source in iter_load_csv_sources(full_inputs, include_unused=True)
+    }
+    output_paths = planned_output_paths(full_inputs, input_file_path, output_directory)
+    if output_paths is None:
+        print("Bad input file, for now only the following configurations are available:")
+        print(
+            "One or more standalone GHEs, one GHE with one building, or GHEs and buildings with a distribution network"
+        )
+        return 1
+    check_output_paths(input_file_path, output_paths, protected_paths=protected_paths)
 
     ghe_names, building_names = _run_components(full_inputs)
     if "network" not in full_inputs:
@@ -95,18 +115,11 @@ def _run_validated_input(input_file_path: Path, output_directory: Path) -> int:
         studier.generate_study_iterator()
         studier.get_study_results()
         studier.get_best_design(output_directory)
-        studier.output_study_results(output_directory / f"{input_file_path.stem}.csv")
+        studier.output_study_results(output_paths[0])
     else:
         system = GHEHPSystem(input_file_path)
         system.size_and_simulate()
-        if len(system.nbh_selections) != 0:
-            system.create_output(
-                output_directory / f"{input_file_path.stem}.csv",
-                output_path_2=output_directory / "Search_Summary.csv",
-                output_path_coordinates=output_directory / "coordinates.json",
-            )
-        else:
-            system.create_output(output_directory / f"{input_file_path.stem}.csv")
+        system.create_output(*output_paths)
     return 0
 
 
@@ -131,6 +144,32 @@ def _field_output_directories(ghe_names: list[str], output_directory: Path) -> d
         ghe_name: output_directory / f"{index}-{label}"
         for index, (ghe_name, label) in enumerate(zip(ghe_names, labels, strict=True), start=1)
     }
+
+
+def planned_output_paths(
+    full_inputs: dict[str, Any], input_file_path: Path, output_directory: Path
+) -> list[Path] | None:
+    """Return every file a run writes, a network run's result CSV first, or None if the run is not supported."""
+    ghes = full_inputs["ground_heat_exchangers"]
+    ghe_names, building_names = _run_components(full_inputs)
+    if "network" not in full_inputs:
+        if not ghe_names or (building_names and (len(ghe_names), len(building_names)) != (1, 1)):
+            return None
+        return [
+            path
+            for ghe_name, directory in _field_output_directories(ghe_names, output_directory).items()
+            for path in standalone_output_paths(directory, fixed_field="fixed_borefield" in ghes[ghe_name]).values()
+        ]
+
+    sized = any("fixed_borefield" not in ghes[name] for name in ghe_names)
+    if "parametric_study" in full_inputs:
+        reports = best_design_output_paths(output_directory, sized=sized)
+    else:
+        reports = [output_directory / "Search_Summary.csv", output_directory / "coordinates.json"] if sized else []
+    result_csv = output_directory / f"{input_file_path.stem}.csv"
+    if any(result_csv.name.casefold() == report.name.casefold() for report in reports):
+        result_csv = output_directory / f"{input_file_path.stem}_results.csv"
+    return [result_csv, *reports]
 
 
 @click.command(name="GHEDesignerCommandLine")
@@ -174,7 +213,8 @@ def run_manager_from_cli(input_path, output_directory, validate_only, convert):
     output_path = output_directory.resolve()
 
     try:
-        return_code = run(input_path, output_path)
+        protected_paths = [Path(path) for path in json.loads(os.environ.get(PROTECTED_PATHS_ENV) or "[]")]
+        return_code = run(input_path, output_path, protected_paths)
     except (ValueError, OSError) as error:
         raise click.ClickException(str(error)) from error
     sys.exit(return_code)

@@ -45,6 +45,15 @@ Each entry in the district sizing coordinates JSON records the iteration label i
 under each field ID. When a field itself is named `name`, its coordinates keep that key and the iteration
 label is stored in `__iteration_name`.
 
+The CLI stops before writing results if an output would overwrite the input JSON, any other GHEDesigner input JSON, or
+a referenced load CSV, if a directory occupies an output file's path, if an output file is a link to another file, or
+if an output file is read-only or its directory is not writable.
+For example, choose a separate output directory for standalone sizing if your input is named `SimulationSummary.json`
+or your building loads are in `Loadings.csv`.
+
+District runs append `_results` to the input-derived CSV name if it would match another report. For example,
+a sizing input named `Search_Summary.json` writes both `Search_Summary_results.csv` and `Search_Summary.csv`.
+
 In parametric-study CSVs, the `Updated Topology` cell contains JSON. Each pair lists the moved component and
 its predecessor in order. A baseline with no topology moves is recorded as `[]`, which includes every row of a study
 that does not vary the topology.

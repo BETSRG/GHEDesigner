@@ -5,6 +5,7 @@ from bisect import bisect_left
 from collections.abc import Callable, Iterable
 from json import dumps, loads
 from math import isfinite, sqrt
+from os import W_OK, X_OK, access
 from os.path import expanduser
 from pathlib import Path
 from typing import Any
@@ -146,6 +147,101 @@ def write_idf_object(data: list) -> str:
             s += f"{leading_pad}{val},{mid_pad}!- {comment}\n"
 
     return s
+
+
+# A JSON list of paths that a CLI run must not overwrite, such as the original JSON behind a GUI run copy. A list
+# separated by os.pathsep would split a path whose folder name contains the separator.
+PROTECTED_PATHS_ENV = "GHEDESIGNER_PROTECTED_PATHS"
+
+
+class OutputPathError(ValueError):
+    """A planned output cannot be written safely."""
+
+
+def _check_output_file_location(output_path: Path) -> None:
+    if output_path.is_dir():
+        raise OutputPathError(
+            f"Output '{output_path}' is a directory. Rename or remove it, or choose another directory."
+        )
+    if output_path.exists():
+        if not output_path.is_file():
+            raise OutputPathError(f"Output '{output_path}' must be a regular file.")
+        if not access(output_path, W_OK):
+            raise OutputPathError(
+                f"Output '{output_path}' is read-only. Make it writable, or choose another directory."
+            )
+        return
+    # The nearest existing ancestor must be a writable directory for the run to create the output and its folders.
+    ancestor = output_path.parent
+    while not ancestor.exists() and ancestor != ancestor.parent:
+        ancestor = ancestor.parent
+    if not ancestor.is_dir():
+        raise OutputPathError(f"Output '{output_path}' cannot be created because '{ancestor}' is not a directory.")
+    if not access(ancestor, W_OK | X_OK):
+        raise OutputPathError(f"Output '{output_path}' cannot be created because '{ancestor}' is not writable.")
+
+
+def holds_input_document(path: Path) -> bool:
+    """Return whether a JSON file holds a GHEDesigner input document, which no run writes."""
+    if path.suffix.casefold() != ".json":
+        return False
+    try:
+        # The GUI opens an input saved with a byte-order mark, so such a file is an input too.
+        document = loads(path.read_text(encoding="utf-8-sig"))
+    except OSError as error:
+        raise OutputPathError(f"Cannot check whether '{path}' holds an input document: {error}") from error
+    except ValueError:
+        return False
+    return isinstance(document, dict) and "schema_version" in document
+
+
+def check_output_paths(input_path: Path, output_paths: Iterable[Path], *, protected_paths: Iterable[Path] = ()) -> None:
+    """Reject outputs that alias an input or another output, or that cannot be written.
+
+    Checking every output first keeps a run from replacing some files before another fails.
+    """
+    protected_paths = (input_path, *protected_paths)
+    destinations: set[Path] = set()
+    file_ids: set[tuple[int, int]] = set()
+    for output_path in output_paths:
+        _check_output_file_location(output_path)
+        destination = output_path.resolve()
+        if destination in destinations:
+            raise OutputPathError(f"Multiple outputs would write to '{output_path}'.")
+        destinations.add(destination)
+        try:
+            stat = output_path.stat()
+        except FileNotFoundError:
+            if output_path.is_symlink():
+                raise _linked_output_error(output_path) from None
+            continue
+        file_id = (stat.st_dev, stat.st_ino)
+        if file_id in file_ids:
+            raise OutputPathError(f"Multiple outputs would write to '{output_path}'.")
+        file_ids.add(file_id)
+        for source_path in protected_paths:
+            try:
+                same_file = output_path.samefile(source_path)
+            except FileNotFoundError:
+                continue
+            if same_file:
+                raise OutputPathError(f"Output '{output_path}' would overwrite input file '{source_path}'.")
+        # The original input may sit in any output folder, such as a field's subfolder, where a GUI run cannot see it.
+        if holds_input_document(output_path):
+            raise OutputPathError(
+                f"Output '{output_path}' would overwrite input file '{output_path.name}', which holds a GHEDesigner "
+                "input. Move or rename it, or choose another output directory."
+            )
+        # Writing through a link would change another file, such as a load CSV the run cannot identify as an input.
+        if output_path.is_symlink() or stat.st_nlink > 1:
+            raise _linked_output_error(output_path)
+
+
+def _linked_output_error(output_path: Path) -> OutputPathError:
+    return OutputPathError(
+        f"Output '{output_path}' is a link to another file, which the run would overwrite. Remove the link, or choose "
+        "another directory."
+    )
 
 
 def _numeric_csv_cell(value: str) -> float | str:

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,9 @@ from ghedesigner.tests.test_base_case import GHEBaseTest
 from ghedesigner.utilities import (
     HPmodel,
     LoadCsvError,
+    OutputPathError,
     absolutize_file_paths,
+    check_output_paths,
     combine_sts_lts,
     get_loads,
     read_csv_column,
@@ -37,6 +40,30 @@ def test_resolving_load_files_preserves_component_ids(tmp_path: Path, inplace: b
 @pytest.mark.parametrize("root", [60, 135])
 def test_root_at_borehole_length_limit(root):
     assert solve_root(100, lambda length: length - root, lower=60, upper=135) == root
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes require POSIX")
+def test_rejects_named_pipes_as_csv_sources_and_outputs(tmp_path: Path, monkeypatch) -> None:
+    fifo = tmp_path / "hourly.csv"
+    os.mkfifo(fifo)
+    with pytest.raises(OutputPathError, match="regular file"):
+        check_output_paths(tmp_path / "input.json", [fifo])
+    # Opening the pipe would block until a writer connects.
+    monkeypatch.setattr("ghedesigner.utilities.read_csv_column", lambda *_a, **_kw: pytest.fail("opened named pipe"))
+    with pytest.raises(LoadCsvError, match="regular load CSV"):
+        get_loads("field", "GHE", {"file_path": fifo, "column_number": 0})
+
+
+def test_unreadable_json_output_is_protected(tmp_path: Path, monkeypatch) -> None:
+    output = tmp_path / "SimulationSummary.json"
+    output.write_text('{"schema_version":3}')
+
+    def deny_read(*_args, **_kwargs):
+        raise PermissionError("unreadable")
+
+    monkeypatch.setattr(Path, "read_text", deny_read)
+    with pytest.raises(OutputPathError, match="Cannot check"):
+        check_output_paths(tmp_path / "model.json", [output])
 
 
 def test_csv_with_numeric_first_value(tmp_path: Path) -> None:

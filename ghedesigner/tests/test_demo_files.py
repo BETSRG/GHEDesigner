@@ -1,5 +1,7 @@
 import csv
+import os
 import re
+import sys
 from json import dumps, loads
 from pathlib import Path
 
@@ -214,6 +216,251 @@ def test_fixed_field_ignores_spacing_on_single_borehole_axis(tmp_path: Path) -> 
     source = tmp_path / "single-row.json"
     source.write_text(dumps(data))
     assert run(source, tmp_path) == 0
+
+
+@pytest.mark.parametrize(
+    ("demo_name", "filename"),
+    [
+        ("pre_designed_manual", "SimulationSummary.json"),
+        ("find_design_near_square_single_u_tube", "SimulationSummary.json"),
+        ("simulate_1_pipe_1_ghe_1_bldg_district", "simulation.csv"),
+        ("Network_Sizing_3GHE_6HP_BUPCRS", "coordinates.json"),
+        ("Network_Sizing_Study_3GHE_6HP_BUPCRS_Enumerated", "minimum_system_coordinates.json"),
+    ],
+)
+def test_cli_refuses_to_overwrite_its_input(tmp_path: Path, demo_name: str, filename: str) -> None:
+    demo = Path(__file__).parents[2] / "demos" / f"{demo_name}.json"
+    original = dumps(load_input_file(demo)).encode()
+    input_path = tmp_path / filename
+    input_path.write_bytes(original)
+
+    result = CliRunner().invoke(run_manager_from_cli, [str(input_path), str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "would overwrite input file" in result.output
+    assert str(input_path) in result.output
+    assert input_path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [input_path]
+
+
+@pytest.mark.parametrize(
+    ("demo", "collection", "key", "filename"),
+    [
+        ("find_design_rectangle_single_u_tube_bldg_loads", "buildings", "total_load_source", "Loadings.csv"),
+        (
+            "find_design_bi_rectangle_constrained_single_u_tube_loads_path",
+            "ground_heat_exchangers",
+            "loads",
+            "Gfunction.csv",
+        ),
+        ("simulate_1_pipe_1_ghe_1_bldg_district", "buildings", "heating_load_source", "model.csv"),
+        ("Network_Sizing_3GHE_6HP_BUPCRS", "buildings", "cooling_load_source", "Search_Summary.csv"),
+        (
+            "Network_Sizing_Study_3GHE_6HP_BUPCRS_Enumerated",
+            "buildings",
+            "heating_load_source",
+            "minimum_system_search.csv",
+        ),
+    ],
+)
+def test_cli_preserves_referenced_load_csv(tmp_path: Path, demo: str, collection: str, key: str, filename: str) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{demo}.json")
+    source = next(iter(data[collection].values()))[key]
+    original = Path(source["file_path"]).read_bytes()
+    output = tmp_path / "results"
+    output.mkdir()
+    csv_path = output / filename
+    csv_path.write_bytes(original)
+    source["file_path"] = str(csv_path.relative_to(tmp_path))
+    input_path = tmp_path / "model.json"
+    input_path.write_text(dumps(data))
+
+    result = CliRunner().invoke(run_manager_from_cli, [str(input_path), str(output)])
+
+    assert result.exit_code == 1
+    assert "would overwrite input file" in result.output
+    assert str(csv_path) in result.output
+    assert csv_path.read_bytes() == original
+    assert list(output.iterdir()) == [csv_path]
+
+
+@pytest.mark.parametrize("link_to", [Path.symlink_to, Path.hardlink_to], ids=["symlink", "hardlink"])
+@pytest.mark.parametrize("protected_name", ["input.json", "ground.csv"])
+def test_multi_field_collision_preserves_earlier_outputs(tmp_path: Path, link_to, protected_name: str) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / "find_design_bi_rectangle_constrained_single_u_tube_loads_path.json")
+    source = data["ground_heat_exchangers"]["ghe1"]["loads"]
+    csv_path = tmp_path / "ground.csv"
+    csv_path.write_bytes(Path(source["file_path"]).read_bytes())
+    source["file_path"] = csv_path.name
+    fixed = load_input_file(demos / "pre_designed_manual.json")
+    data["ground_heat_exchangers"]["second"] = fixed["ground_heat_exchangers"]["ghe1"]
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+    protected_path = tmp_path / protected_name
+    original = protected_path.read_bytes()
+    later_directory = tmp_path / "2-second"
+    later_directory.mkdir()
+    alias = later_directory / "Gfunction.csv"
+    try:
+        link_to(alias, protected_path)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:  # Windows symlink privilege is unavailable.
+            pytest.skip(str(error))
+        raise
+
+    assert run(input_path, tmp_path) == 1
+    assert protected_path.read_bytes() == original
+    assert not (tmp_path / "1-ghe1").exists()
+    assert list(later_directory.iterdir()) == [alias]
+
+
+def test_same_summary_name_is_safe_in_another_directory(tmp_path: Path) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "pre_designed_manual.json"
+    input_path = tmp_path / "SimulationSummary.json"
+    input_path.write_bytes(demo.read_bytes())
+    output_directory = tmp_path / "results"
+
+    assert run(input_path, output_directory) == 0
+    assert input_path.read_bytes() == demo.read_bytes()
+    assert "g_values" in loads((output_directory / input_path.name).read_text())
+
+
+def test_district_keeps_timeseries_when_input_is_named_search_summary(tmp_path: Path) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "Network_Sizing_3GHE_6HP_BUPCRS.json"
+    data = load_input_file(demo)
+    data["simulation_control"]["simulation_years"] = 1
+    source = tmp_path / "Search_Summary.json"
+    source.write_text(dumps(data))
+    assert run(source, tmp_path) == 0
+    for filename, first_column in (
+        ("Search_Summary_results.csv", "Simulation: Elapsed Time [h]"),
+        ("Search_Summary.csv", "Search: Iteration [-]"),
+    ):
+        with (tmp_path / filename).open(newline="") as stream:
+            assert next(csv.reader(stream))[0] == first_column
+
+
+def test_fixed_field_protects_its_unused_load_csv(tmp_path: Path) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "pre_designed_manual.json"
+    data = load_input_file(demo)
+    csv_path = tmp_path / "Gfunction.csv"
+    csv_path.write_text("original\n")
+    data["ground_heat_exchangers"]["ghe1"]["loads"] = {
+        "file_path": csv_path.name,
+        "column_number": 0,
+        "value_units": "W",
+    }
+    input_path = tmp_path / "model.json"
+    input_path.write_text(dumps(data))
+
+    assert run(input_path, tmp_path) == 1
+    assert not (tmp_path / "SimulationSummary.json").exists()
+    output = tmp_path / "results"
+    assert run(input_path, output) == 0
+    assert (output / csv_path.name).is_file()
+    assert csv_path.read_text() == "original\n"
+
+
+@pytest.mark.parametrize(
+    ("demo", "blocked", "message"),
+    [
+        ("pre_designed_manual.json", "Gfunction.csv", "is a directory"),
+        ("find_design_near_square_single_u_tube.json", "Loadings.csv", "is a directory"),
+        ("pre_designed_manual.json", None, "is not a directory"),
+    ],
+    ids=["fixed-field", "sized-field", "output-directory-is-a-file"],
+)
+def test_unwritable_output_stops_run_before_writing(tmp_path: Path, demo: str, blocked: str | None, message: str):
+    output_directory = tmp_path / "results"
+    if blocked is None:
+        output_directory.write_text("not a directory")
+    else:
+        (output_directory / blocked).mkdir(parents=True)
+        (output_directory / "SimulationSummary.json").write_text("previous")
+    runner = CliRunner()
+
+    result = runner.invoke(
+        run_manager_from_cli, [str(Path(__file__).parents[2] / "demos" / demo), str(output_directory)]
+    )
+
+    assert result.exit_code == 1
+    assert message in result.output
+    if blocked is None:
+        assert output_directory.read_text() == "not a directory"
+    else:
+        assert {path.name for path in output_directory.iterdir()} == {blocked, "SimulationSummary.json"}
+        assert (output_directory / "SimulationSummary.json").read_text() == "previous"
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: -1)() == 0, reason="root may write read-only files")
+@pytest.mark.parametrize(
+    ("demo", "read_only", "message"),
+    [
+        ("pre_designed_manual.json", "Gfunction.csv", "Gfunction.csv' is read-only"),
+        ("find_design_near_square_single_u_tube.json", "Gfunction.csv", "Gfunction.csv' is read-only"),
+        pytest.param(
+            "find_design_near_square_single_u_tube.json",
+            ".",
+            "is not writable",
+            # Windows does not stop file creation in a read-only directory.
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory permissions"),
+        ),
+    ],
+    ids=["fixed-field", "sized-field", "read-only-directory"],
+)
+def test_read_only_output_stops_run_before_writing(tmp_path: Path, demo: str, read_only: str, message: str):
+    output_directory = tmp_path / "results"
+    output_directory.mkdir()
+    (output_directory / "SimulationSummary.json").write_text("previous")
+    (output_directory / "Gfunction.csv").write_text("previous")
+    locked = output_directory / read_only
+    mode = locked.stat().st_mode
+    locked.chmod(0o555 if locked.is_dir() else 0o444)
+    try:
+        result = CliRunner().invoke(
+            run_manager_from_cli, [str(Path(__file__).parents[2] / "demos" / demo), str(output_directory)]
+        )
+    finally:
+        locked.chmod(mode)
+
+    assert result.exit_code == 1
+    assert message in result.output
+    assert {path.name for path in output_directory.iterdir()} == {"SimulationSummary.json", "Gfunction.csv"}
+    assert (output_directory / "SimulationSummary.json").read_text() == "previous"
+    assert (output_directory / "Gfunction.csv").read_text() == "previous"
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink", "dangling-symlink"])
+def test_linked_output_stops_run_before_writing(tmp_path: Path, link: str) -> None:
+    # A load file elsewhere, linked from the output directory, must not take the run's results.
+    retained = tmp_path / "data" / "retained.csv"
+    retained.parent.mkdir()
+    if link != "dangling-symlink":
+        retained.write_text("load\n1\n")
+    output_directory = tmp_path / "results"
+    output_directory.mkdir()
+    output = output_directory / "Gfunction.csv"
+    try:
+        if link == "hardlink":
+            os.link(retained, output)
+        else:
+            output.symlink_to(retained)
+    except OSError as error:
+        pytest.skip(f"Cannot create a {link} here: {error}")
+
+    result = CliRunner().invoke(
+        run_manager_from_cli,
+        [str(Path(__file__).parents[2] / "demos" / "pre_designed_manual.json"), str(output_directory)],
+    )
+
+    assert result.exit_code == 1
+    assert f"Output '{output}' is a link to another file" in result.output
+    assert [path.name for path in output_directory.iterdir()] == ["Gfunction.csv"]
+    if link == "dangling-symlink":
+        assert not retained.exists()
+    else:
+        assert retained.read_text() == "load\n1\n"
 
 
 def _size_small_double_u_tube_field(output_directory: Path, arrangement: str = "double_u_tube_parallel") -> None:
