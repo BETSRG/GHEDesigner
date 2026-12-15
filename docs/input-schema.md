@@ -76,8 +76,12 @@ used, every other control in the table is required, even when a feature is disab
 A load source supplies values in one of three ways:
 
 - Inline values: `heat_transfer_rate_values_w`.
-- CSV column by name: `file_path` and `column_name`.
+- To select a CSV column by name, supply `file_path` and a `column_name` that appears exactly once in the header.
 - CSV column by zero-based number: `file_path` and `column_number`.
+
+With `column_number`, a numeric value in the selected column of the first row is the first hourly load.
+A text label in that cell is skipped as a header. If the column label itself is numeric, select it by
+name (for example, `"column_name": "2025"`) to treat the first row as a header.
 
 Every form also requires `value_units: "W"`. A source may include either `heat_pump_id`, which references an entry in
 the top-level `heat_pumps` collection, or `heat_pump_cop` for fixed-COP conversion. Do not provide both.

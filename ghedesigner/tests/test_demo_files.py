@@ -92,6 +92,39 @@ def test_pre_designed_ghe_does_not_require_loads(tmp_path: Path, capsys: pytest.
     assert (tmp_path / "SimulationSummary.json").is_file()
 
 
+@pytest.mark.parametrize(
+    ("modes", "expected"),
+    [
+        (("heating",), [4000, 0, 4000, 0]),
+        (("cooling",), [0, -2500, -2500, 0]),
+        (("heating", "cooling"), [4000, -2500, 1500, 0]),
+    ],
+    ids=["heating-only", "cooling-only", "simultaneous"],
+)
+def test_standalone_sizing_uses_each_building_mode_cop(
+    tmp_path: Path, modes: tuple[str, ...], expected: list[float]
+) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "find_design_rectangle_single_u_tube_bldg_loads.json"
+    data = loads(demo.read_text())
+    data["simulation_control"]["sizing_years"] = 1
+    field = data["ground_heat_exchangers"]["ghe1"]
+    field["design"]["continue_if_design_unmet"] = True
+    field["borefield_layout_constraints"].update(length_m=10, width_m=10)
+    repeats = 8760 // len(expected)
+    (tmp_path / "cooling.csv").write_text("W\n" + "0\n2000\n2000\n0\n" * repeats)
+    sources = {
+        "heating": {"heat_pump_cop": 3, "heat_transfer_rate_values_w": [6000, 0, 6000, 0] * repeats},
+        "cooling": {"heat_pump_cop": 4, "file_path": "cooling.csv", "column_name": "W"},
+    }
+    data["buildings"]["building1"] = {f"{mode}_load_source": {**sources[mode], "value_units": "W"} for mode in modes}
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+
+    assert run(input_path, tmp_path) == 0
+    ground_loads = pd.read_csv(tmp_path / "Loadings.csv")["ghe1: Ground Heat Extraction Rate [W]"]
+    np.testing.assert_allclose(ground_loads, expected * repeats)
+
+
 @pytest.mark.parametrize("height", [88.3328195568267, 88.32], ids=["touching", "overlapping"])
 def test_pre_designed_ghe_exports_joined_time_grid(tmp_path: Path, height: float) -> None:
     demo = loads((Path(__file__).parents[2] / "demos" / "pre_designed_manual.json").read_text())

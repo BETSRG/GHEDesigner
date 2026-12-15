@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import csv
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from json import dumps, loads
-from math import sqrt
+from math import isfinite, sqrt
+from os.path import expanduser
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,11 @@ import numpy as np
 from scipy.interpolate import interp1d
 from scipy.optimize import brentq
 
-from ghedesigner.constants import SIMULATION_CONSTANT_COP_COOLING_OFFSET, SIMULATION_CONSTANT_COP_HEATING_OFFSET
+from ghedesigner.constants import (
+    HOURS_IN_YEAR,
+    SIMULATION_CONSTANT_COP_COOLING_OFFSET,
+    SIMULATION_CONSTANT_COP_HEATING_OFFSET,
+)
 from ghedesigner.enums import SimCompType
 
 
@@ -150,6 +155,13 @@ def write_idf_object(data: list) -> str:
     return s
 
 
+def _numeric_csv_cell(value: str) -> float | str:
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
 def write_idf(summary_path: Path) -> None:
     data = loads(summary_path.read_text())
 
@@ -280,71 +292,93 @@ def write_flat_dict_to_csv(write_path: Path, input_dict: dict) -> None:
             writer.writerow(row)
 
 
-def read_csv_column(file_path: str | Path, column: int | str, try_convert_to_numeric=True) -> list:
+def read_csv_column(
+    file_path: str | Path, column: int | str, try_convert_to_numeric=True, *, skip_empty_lines=False
+) -> list:
     """
-    Reads a specific column from a CSV file.
+    Read a CSV column. Named columns require a header. For a numbered column,
+    a numeric first value is data and a nonnumeric first value is a header.
 
     Parameters:
         file_path (str or Path): Path to the CSV file.
         column (str or int): Column name (str) or index (int) to extract.
         try_convert_to_numeric (bool, optional): If True, convert column to numeric. Defaults to True.
+        skip_empty_lines (bool, optional): Ignore records with no fields. Defaults to False.
 
     Returns:
         list: A list of values from the specified column.
     """
-    values = []
 
-    with open(file_path, newline="", encoding="utf-8") as csv_file:
-        reader = csv.reader(csv_file)
-        header = next(reader)
+    values: list[float | str] = []
+    with open(file_path, newline="", encoding="utf-8-sig") as csv_file:
+        reader = (row for row in csv.reader(csv_file) if row or not skip_empty_lines)
+        first_row = next(reader, None)
+        if first_row is None:
+            return values
 
         # Determine column index
         if isinstance(column, str):
+            if first_row.count(column) > 1:
+                raise ValueError(f"Column name '{column}' occurs more than once. Select it by column_number.")
             try:
-                col_index = header.index(column)
+                col_index = first_row.index(column)
             except ValueError:
                 raise ValueError(f"Column name '{column}' not found in header.")
         elif isinstance(column, int):
-            if column < 0 or column >= len(header):
+            if column < 0 or column >= len(first_row):
                 raise IndexError(f"Column index {column} out of range.")
             col_index = column
+            first_value = _numeric_csv_cell(first_row[col_index])
+            if isinstance(first_value, float):
+                values.append(first_value if try_convert_to_numeric else first_row[col_index])
         else:
             raise TypeError("Column must be a string (name) or integer (index).")
 
         for row in reader:
-            if len(row) > col_index:
-                values.append(row[col_index])
-            else:
-                values.append("")  # Handle missing/short rows
-
-        def try_convert(val):
-            try:
-                return float(val)
-            except (ValueError, TypeError):
-                return val
-
-        if try_convert_to_numeric:
-            values = [try_convert(x) for x in values]
+            value = row[col_index] if len(row) > col_index else ""
+            values.append(_numeric_csv_cell(value) if try_convert_to_numeric else value)
 
     return values
 
 
+class LoadCsvError(ValueError):
+    """An hourly load series could not be read from a CSV column."""
+
+
 def get_loads(name, comp_type: str, data: dict) -> list[float]:
     if "heat_transfer_rate_values_w" in data:
-        return data["heat_transfer_rate_values_w"]
-    else:
-        if "column_name" in data and "column_number" in data:
-            raise ValueError(
-                f"Both column_name and column_number cannot be provided for loads in {comp_type}, '{name}'"
-            )
-        elif "column_name" in data:
-            column = data["column_name"]
-        elif "column_number" in data:
-            column = data["column_number"]
-        else:
-            raise ValueError(f"column_name or column_number must be provided for loads in {comp_type}, '{name}'")
+        values = data["heat_transfer_rate_values_w"]
+        for hour, value in enumerate(values, start=1):
+            # JSON readers turn literals such as 1e400 or NaN into nonfinite floats that pass the schema.
+            if not isfinite(value):
+                raise ValueError(
+                    f"Inline loads for {comp_type} '{name}' require a finite value at hour {hour} (found {value!r})."
+                )
+        return values
 
-        return read_csv_column(data["file_path"], column)
+    if "column_name" in data and "column_number" in data:
+        raise ValueError(f"Both column_name and column_number cannot be provided for loads in {comp_type}, '{name}'")
+    if "column_name" in data:
+        column = data["column_name"]
+    elif "column_number" in data:
+        column = data["column_number"]
+    else:
+        raise ValueError(f"column_name or column_number must be provided for loads in {comp_type}, '{name}'")
+
+    path = resolve_load_path(data["file_path"])
+    label = f"Load CSV '{path}', column {column!r} for {comp_type} '{name}'"
+    try:
+        if path.exists() and not path.is_file():
+            raise ValueError("Expected a regular load CSV file.")
+        values = read_csv_column(path, column, skip_empty_lines=True)
+    except (OSError, ValueError, IndexError, csv.Error) as error:
+        raise LoadCsvError(f"{label}: {error}") from error
+    if len(values) != HOURS_IN_YEAR:
+        raise LoadCsvError(f"{label} must contain exactly {HOURS_IN_YEAR} hourly values (found {len(values)}).")
+    for hour, value in enumerate(values, start=1):
+        if not isinstance(value, float) or not isfinite(value):
+            raise LoadCsvError(f"{label} requires a finite numeric load at hour {hour} (found {value!r}).")
+    return values
 
 
 def validate_nonnegative_loads(loads, load_type: str, building_name: str) -> np.ndarray:
@@ -361,12 +395,21 @@ def validate_nonnegative_loads(loads, load_type: str, building_name: str) -> np.
     return values
 
 
+def get_combined_load_source(building_name: str, data: dict) -> dict | None:
+    """Return the combined source if supplied on its own."""
+    if "total_load_source" not in data:
+        return None
+    for key in ("heating_load_source", "cooling_load_source"):
+        if key in data:
+            raise ValueError(f"Building '{building_name}' cannot combine total_load_source with {key}.")
+    return data["total_load_source"]
+
+
 def get_building_loads(building_name: str, data: dict) -> tuple[np.ndarray, np.ndarray]:
     """Read one year of building loads as non-negative heating and cooling series."""
-    if "total_load_source" in data:
-        signed = np.asarray(
-            get_loads(building_name, SimCompType.HEAT_PUMP.name, data["total_load_source"]), dtype=float
-        )
+    combined_source = get_combined_load_source(building_name, data)
+    if combined_source is not None:
+        signed = np.asarray(get_loads(building_name, SimCompType.HEAT_PUMP.name, combined_source), dtype=float)
         return np.maximum(signed, 0.0), np.maximum(-signed, 0.0)
 
     def read_mode(mode: str) -> np.ndarray | None:
@@ -387,10 +430,38 @@ def get_building_loads(building_name: str, data: dict) -> tuple[np.ndarray, np.n
     return heating, cooling
 
 
+def iter_building_load_sources(buildings: dict) -> Iterable[tuple[str, str, dict]]:
+    for name, building in buildings.items():
+        for key in ("total_load_source", "heating_load_source", "cooling_load_source"):
+            if key in building:
+                yield name, key, building[key]
+
+
+def iter_load_csv_sources(data: dict[str, Any], *, include_unused: bool = False) -> Iterable[tuple[str, str, dict]]:
+    """Yield load CSV sources used by the workflow, or every reference when protecting input files."""
+    fields = data.get("ground_heat_exchangers", {})
+    if not include_unused:
+        fields = {name: ghe for name, ghe in fields.items() if "fixed_borefield" not in ghe}
+    for name, ghe in fields.items():
+        if "file_path" in ghe.get("loads", {}):
+            yield name, "loads", ghe["loads"]
+    # A standalone fixed field exports its g-function without consuming building loads.
+    if include_unused or fields or data.get("network") is not None:
+        for name, key, source in iter_building_load_sources(data.get("buildings", {})):
+            if "file_path" in source:
+                yield name, key, source
+
+
+def resolve_load_path(value: str | Path, base_directory: Path | None = None) -> Path:
+    path = Path(expanduser(value))
+    if base_directory is not None and not path.is_absolute():
+        return (base_directory / path).resolve()
+    return path
+
+
 def absolutize_file_paths(json_path: Path, inplace: bool = False) -> dict:
     """
-    Read a JSON file, traverse all nested structures, and convert any
-    'file_path' entries to absolute paths. Relative paths are resolved
+    Read an input JSON file and convert load CSV references to absolute paths. Relative paths are resolved
     relative to the JSON file's directory.
 
     Parameters
@@ -410,25 +481,13 @@ def absolutize_file_paths(json_path: Path, inplace: bool = False) -> dict:
     json_path = json_path.resolve()
     base_dir = json_path.parent
 
-    data = loads(json_path.read_text())
+    data = loads(json_path.read_text(encoding="utf-8-sig"))
 
-    def _walk(obj: Any) -> None:
-        if isinstance(obj, dict):
-            for key, value in obj.items():
-                if key == "file_path" and isinstance(value, str):
-                    path = Path(value)
-                    if not path.is_absolute():
-                        obj[key] = str((base_dir / path).resolve())
-                else:
-                    _walk(value)
-        elif isinstance(obj, list):
-            for item in obj:
-                _walk(item)
-
-    _walk(data)
+    for _, _, source in iter_load_csv_sources(data, include_unused=True):
+        source["file_path"] = str(resolve_load_path(source["file_path"], base_dir))
 
     if inplace:
-        json_path.write_text(dumps(data, indent=2))
+        json_path.write_text(dumps(data, indent=2), encoding="utf-8")
 
     return data
 

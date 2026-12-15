@@ -47,7 +47,8 @@
     "column_number": {
       "title": "CSV column number",
       "type": "integer",
-      "description": "Units: dimensionless."
+      "description": "Zero-based column index. A numeric first value in this column is the first hourly load. A text label is skipped as a header. Units: dimensionless.",
+      "x-unit": "1"
     },
     "thermal_conductivity_w_per_m_k": {
       "title": "Thermal conductivity",

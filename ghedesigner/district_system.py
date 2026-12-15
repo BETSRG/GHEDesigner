@@ -52,7 +52,7 @@ from ghedesigner.network import (
     component_type_map,
 )
 from ghedesigner.output import columns as csv_columns
-from ghedesigner.utilities import HPmodel, get_building_loads, load_input_file
+from ghedesigner.utilities import HPmodel, get_building_loads, get_combined_load_source, load_input_file
 
 
 class DynamicAggregator:
@@ -1339,7 +1339,7 @@ class Building(BaseSimComp):
         self.loop_config = loop_config
         self.network_type = network_type
         self.matrix_rows = 2 if loop_config == CentralLoopType.TWOPIPE else 1
-        combined_source = bldg_data.get("total_load_source")
+        combined_source = get_combined_load_source(bldg_id, bldg_data)
         heating_source = bldg_data.get("heating_load_source", combined_source)
         cooling_source = bldg_data.get("cooling_load_source", combined_source)
         self.heating_exists = heating_source is not None
