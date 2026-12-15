@@ -86,7 +86,7 @@ class NetworkBranch:
         reynolds_number = density * velocity * self.diameter / dynamic_viscosity
         relative_roughness = self.roughness / self.diameter
         if reynolds_number < LAMINAR_REYNOLDS_NUMBER:
-            friction_factor = 64.0 / max(reynolds_number, 1.0)
+            friction_factor = 64.0 / reynolds_number
         else:
             friction_factor = 1.0 / (-1.8 * log10((relative_roughness / 3.7) ** 1.11 + 6.9 / reynolds_number)) ** 2
         loss_coefficient = friction_factor * self.length / self.diameter + self.minor_loss_coefficient
@@ -170,12 +170,14 @@ class NetworkGraph:
         density: float,
         dynamic_viscosity: float,
         controlled_flows: dict[str, float] | None = None,
+        equipment_losses: dict[str, float] | None = None,
     ) -> HydraulicSolution:
         """Solve continuity from prescribed flow and post-process pressure."""
         return self._solve_mass_flow_driven(
             density=density,
             dynamic_viscosity=dynamic_viscosity,
             prescribed_flows=controlled_flows,
+            equipment_losses=equipment_losses,
         )
 
     def _solve_mass_flow_driven(
@@ -183,6 +185,7 @@ class NetworkGraph:
         density: float,
         dynamic_viscosity: float,
         prescribed_flows: dict[str, float] | None = None,
+        equipment_losses: dict[str, float] | None = None,
     ) -> HydraulicSolution:
         """Solve continuity from prescribed flows, then post-process pressure.
 
@@ -191,6 +194,7 @@ class NetworkGraph:
         """
         self.validate()
         prescribed_flows = prescribed_flows or {}
+        equipment_losses = equipment_losses or {}
         unknown_prescribed = sorted(set(prescribed_flows) - set(self.branches))
         if unknown_prescribed:
             raise ValueError(f"Prescribed flows reference unknown branches: {', '.join(unknown_prescribed)}.")
@@ -251,7 +255,10 @@ class NetworkGraph:
                 continue
             pump = self.pumps[branch.pump_id]
             flow_direction = float(np.sign(branch.mass_flow))
-            required_pressure_rise = max(0.0, -flow_direction * branch.pressure_difference)
+            # The pump also overcomes equipment in series between the station taps.
+            required_pressure_rise = max(
+                0.0, equipment_losses.get(branch.id, 0.0) - flow_direction * branch.pressure_difference
+            )
             hydraulic_power = abs(branch.mass_flow) * required_pressure_rise / density
             branch.pump_power = hydraulic_power / pump.wire_to_water_efficiency
 
@@ -294,8 +301,22 @@ class NetworkGraph:
     ) -> dict[str, float]:
         pressure_matrix_rows: list[np.ndarray] = []
         pressure_rhs: list[float] = []
+        active_passive_devices = {
+            (branch.node_a, branch.node_b)
+            for branch in self.branches.values()
+            if branch.component_id is not None
+            and branch.hydraulic_type == HydraulicType.PASSIVE
+            and abs(branch_flows[branch.id]) > FLOW_TOLERANCE
+        }
         for branch in self.branches.values():
             if branch.hydraulic_type != HydraulicType.PASSIVE:
+                continue
+            # The flowing device sets the station drop. Its closed bypass can sustain that pressure difference.
+            if (
+                branch.branch_type == BranchType.BYPASS
+                and abs(branch_flows[branch.id]) <= FLOW_TOLERANCE
+                and (branch.node_a, branch.node_b) in active_passive_devices
+            ):
                 continue
             row = np.zeros(len(pressure_index), dtype=float)
             if branch.node_a != reference_node:

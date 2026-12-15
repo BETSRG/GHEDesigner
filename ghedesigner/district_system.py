@@ -1751,6 +1751,13 @@ class Building(BaseSimComp):
             return None
         return self.cooling_fixed_pressure_drop, self.cooling_fixed_pump_efficiency
 
+    def equipment_pressure_loss(self, index: int) -> float:
+        """Return the operating mode's loss for the two-pipe station pump."""
+        if self.m_flow[index] == 0.0:
+            return 0.0
+        hydraulics = self._mode_hydraulics(heating=self.m_flow_htg[index] >= self.m_flow_clg[index])
+        return hydraulics[0] if hydraulics is not None else 0.0
+
 
 class DesignUnmetError(ValueError):
     """No district design meets the building temperature limits, and a field does not allow continuing."""
@@ -3270,6 +3277,7 @@ class GHEHPSystem:
             pressure_loss.fill(0.0)
         for idx_timestep in range(1, self.num_timesteps + 1):
             controlled_flows: dict[str, float] = {}
+            equipment_losses: dict[str, float] = {}
             for building in self.buildings:
                 previous_index = 0 if idx_timestep == 1 else idx_timestep - 2
                 magnitude = building.calc_mass_flow_rate(building.t_in[previous_index], idx_timestep - 1)
@@ -3278,6 +3286,8 @@ class GHEHPSystem:
                 branch = self.network_branch_by_component[building.ID]
                 if branch.hydraulic_type == HydraulicType.CONTROLLED_FLOW:
                     controlled_flows[branch.id] = building.mass_bldg
+                    if self.network_type == NetworkType.TWO_PIPE:
+                        equipment_losses[branch.id] = building.equipment_pressure_loss(idx_timestep - 1)
 
             reported_network_flow = sum(abs(value) for value in controlled_flows.values())
             controlled_flows, reported_network_flow = self._mass_flow_driven_prescriptions(controlled_flows)
@@ -3287,6 +3297,7 @@ class GHEHPSystem:
                     density=self.fluid.rho,
                     dynamic_viscosity=self.fluid.mu,
                     controlled_flows=controlled_flows,
+                    equipment_losses=equipment_losses,
                 )
             except ValueError as error:
                 raise ValueError(f"Hydraulic solve failed at timestep {idx_timestep}: {error}") from error

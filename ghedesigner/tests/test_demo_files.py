@@ -1140,6 +1140,17 @@ def test_validation_requires_a_heat_pump_pump_efficiency_above_zero(efficiency: 
         assert "less than or equal to the minimum of 0" in diagnostics[0].message
 
 
+@pytest.mark.parametrize("pressure_drop", [-25_000, 0])
+def test_heat_pump_map_requires_nonnegative_pressure_loss(pressure_drop: float) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+    data["heat_pumps"]["hp1"]["design_pressure_drop_pa"] = pressure_drop
+    diagnostics = validate_input_data(data)
+    if pressure_drop < 0:
+        assert [item.pointer for item in diagnostics] == ["/heat_pumps/hp1/design_pressure_drop_pa"]
+    else:
+        assert diagnostics == []
+
+
 def _first_ghe(data: dict) -> dict:
     return next(iter(data["ground_heat_exchangers"].values()))
 

@@ -970,7 +970,7 @@ class TestDistrictSys(GHEBaseTest):
         np.testing.assert_allclose(output["Network: Total GHE Pump Power [W]"], 0.0)
         np.testing.assert_allclose(output["Network: Total Network Pump Power [W]"], expected_power)
 
-    def test_two_pipe_pump_power_covers_supply_and_return_losses(self):
+    def test_two_pipe_pump_power_covers_equipment_supply_and_return_losses(self):
         path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
         data = load_input_file(path)
         network = data["network"]
@@ -979,7 +979,13 @@ class TestDistrictSys(GHEBaseTest):
         network["pumps"].pop(network.pop("distribution_pump")["pump_id"])
         network.pop("mass_flow_control")
         data["ground_heat_exchangers"]["ghe1"].pop("circulation_pump")
-        data["heat_pumps"]["hp1"]["design_pressure_drop_pa"] = 0.0
+        data["heat_pumps"]["hp1"]["pump_efficiency_fraction"] = 0.75
+        data["heat_pumps"]["cooling_hp"] = {**data["heat_pumps"]["hp1"], "design_pressure_drop_pa": 15_000}
+        data["buildings"]["building1"]["cooling_load_source"] = {
+            "value_units": "W",
+            "heat_pump_id": "cooling_hp",
+            "heat_transfer_rate_values_w": [10_000, 0] * (HOURS_IN_YEAR // 2),
+        }
 
         system = GHEHPSystem(path, initialization_dict=data)
         system.size_and_simulate()
@@ -988,13 +994,19 @@ class TestDistrictSys(GHEBaseTest):
             system.create_output(output_path)
             output = pd.read_csv(output_path)
 
-        flow = system.buildings[0].m_flow
-        assert np.max(flow) > 0.0
+        building = system.buildings[0]
+        flow = building.m_flow
+        heating = (building.m_flow_htg >= building.m_flow_clg) & (flow > 0)
+        cooling = building.m_flow_clg > building.m_flow_htg
+        assert heating.any()
+        assert cooling.any()
+        equipment_loss = heating * 25_000 + cooling * 15_000
         supply = system.network_graph.branches["network_segment_1_supply"]
         # Both pipes have the same geometry and carry the full building flow.
         pipe_loss = np.array([supply.passive_pressure_drop(m, system.fluid.rho, system.fluid.mu) for m in flow])
         efficiency = network["pumps"][network["component_pumps"]["building1"]]["wire_to_water_efficiency_fraction"]
-        expected = flow * 2.0 * pipe_loss / (system.fluid.rho * efficiency)
+        expected = flow * (2.0 * pipe_loss + equipment_loss) / (system.fluid.rho * efficiency)
+        np.testing.assert_allclose(output["building1: Total Pressure Loss [Pa]"], equipment_loss)
         np.testing.assert_allclose(output["building1: Pump Power [W]"], expected, atol=5e-5)
         np.testing.assert_allclose(output["Network: Total Network Pump Power [W]"], expected, atol=5e-5)
         np.testing.assert_allclose(system.pump_power_loop, expected)

@@ -126,9 +126,9 @@ For the district simulation, a map must give a heating ratio of at least 0 and b
 Validation checks the constant-COP evaluation temperature or the entire fitted temperature interval for variable COP.
 
 A fixed-COP source may also include `design_pressure_drop_pa` and `pump_efficiency_fraction`, which must be given
-together. They play the same role as the heat pump map fields of the same names: the building-side pressure loss while
-that mode operates, and the efficiency of the building's local circulation pump. Without them, a fixed-COP building
-reports zero pressure loss and zero circulation-pump power.
+together. They specify the equipment pressure loss while that mode operates and the efficiency of the one-pipe local
+pump. Omitting them gives zero equipment loss. A two-pipe building pump still supplies the network head and uses the
+efficiency of its mapped network pump.
 
 Each building can supply `heating_load_source`, `cooling_load_source`, or both. To supply a signed combined load,
 use `total_load_source` alone. Combining it with either separate source is a validation error.
@@ -151,8 +151,8 @@ are set separately with `heating_cop_evaluation_temperature_c` and `cooling_cop_
 ## Heat pump performance maps
 
 Each object in `heat_pumps` requires `cooling_performance`, `heating_performance`,
-`design_mass_flow_rate_kg_per_s`, `design_pressure_drop_pa`, and `pump_efficiency_fraction`. Building pump power
-divides by the efficiency, so it must be above 0 and at most 1. The design mass flow rate must be above 0.
+`design_mass_flow_rate_kg_per_s`, `design_pressure_drop_pa`, and `pump_efficiency_fraction`. Design pressure loss
+must be nonnegative, design mass flow rate must be positive, and pump efficiency must be above 0 and at most 1.
 
 Both performance objects contain two quadratic curves evaluated against entering fluid temperature in C:
 
@@ -247,7 +247,9 @@ smooth-pipe friction model from the actual flow per borehole and the configured 
 treated as parallel branches. The total includes the complete down-and-back borehole flow path, and the per-length value
 is normalized by borehole depth. This reported borehole-only loss excludes local headers and is separate from
 `circulation_pump.reference_pressure_drop_pa`, which represents the borefield and local headers and is used to calculate
-local pump power.
+local pump power. A parametric change in U-tube diameter changes the reported borehole loss. To study its effect on
+pump electricity at a given design flow, supply a reference pressure drop for each diameter that includes the
+corresponding borehole loss and local header loss.
 Horizontal-pipe loss uses the mapped network segment's Darcy-Weisbach pressure loss, including configured roughness and
 minor-loss coefficients, and is normalized by segment length. Building loss is the active mode's configured
 `design_pressure_drop_pa`, from the heat pump map or, for a fixed-COP source, from the load source itself. In one-pipe
@@ -284,9 +286,10 @@ District CSV output identifies physical component pumps by component name. Build
 `Total Network Pump Power [W]`. The total network pump power is the sum of building, GHE, and distribution-pump power;
 two-pipe systems omit the distribution-pump columns because they do not have a distribution-pump branch.
 
-In a two-pipe network, each building pump supplies the head required by the supply and return mains and the active
-GHE branches' configured hydraulic losses. When several GHEs operate at prescribed flows, the highest-loss path sets
-the required head. The calculation assumes hydraulic balancing absorbs the excess head on lower-loss paths.
+In a two-pipe network, each building pump overcomes its operating equipment loss plus the pressure rise from its
+supply tap to its return tap. The governing mode is the one requesting more flow, with heating taking precedence on a
+tie. Pump power uses the wire-to-water efficiency of the mapped network pump. The mains and active GHE branches set
+the tap pressures. When several GHEs operate at prescribed flows, balancing absorbs excess head on lower-loss paths.
 
 A `parametric_study` runs only on a district input with a `network`; validation rejects one in a standalone input.
 It explicitly requires `study_type` and `ground_heat_exchanger_ids_to_modify`, which must name GHEs that appear as

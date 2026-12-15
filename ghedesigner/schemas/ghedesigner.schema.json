@@ -69,6 +69,7 @@
     "design_pressure_drop_pa": {
       "title": "Design pressure loss",
       "type": "number",
+      "minimum": 0,
       "format": "Pascals",
       "description": "Design pressure loss. Units: pascals (Pa).",
       "x-unit": "Pa"
@@ -101,7 +102,7 @@
       "type": "number",
       "minimum": 0,
       "format": "Pascals",
-      "description": "Building-side pressure loss while this mode operates, used for one-pipe building circulation-pump power. Units: pascals (Pa).",
+      "description": "Building equipment pressure loss while this mode operates. Units: pascals (Pa).",
       "x-unit": "Pa"
     },
     "fixed_cop_pump_efficiency_fraction": {
