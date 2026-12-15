@@ -404,6 +404,44 @@ def test_simulation_only_search_rejects_unsized_district_fields(tmp_path: Path) 
     assert not output_directory.exists()
 
 
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"ground_heat_exchanger_ids_to_modify": ["ghe_1", "no_such_ghe"]}, "lists no_such_ghe, which is not"),
+        ({"ground_heat_exchanger_ids_to_modify": ["bldg_2_zone_1"]}, "lists bldg_2_zone_1, which is not"),
+        ({"updated_topology": [[], [["no_such_station", "ghe_1"]]]}, "option 2: Unknown topology component"),
+        ({"updated_topology": [[["ghe_1", "no_such_station"]]]}, "option 1: Unknown preceding topology component"),
+        ({"updated_topology": [[["ghe_1", "ghe_3"], ["ghe_3", "ghe_1"]]]}, "option 1: The updated topology contains"),
+    ],
+    ids=["unknown-ghe", "building-as-ghe", "unknown-station", "unknown-predecessor", "cycle"],
+)
+def test_parametric_study_ids_are_validated(tmp_path: Path, change: dict, message: str) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / "Network_Sizing_Study_3GHE_6HP_BUPCRS_Enumerated.json")
+    assert not validate_input_data(data)
+    data["parametric_study"].update(change)
+
+    (diagnostic,) = validate_input_data(data)
+    assert message in diagnostic.message
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+    output_directory = tmp_path / "results"
+    assert run(input_path, output_directory) == 1
+    assert not output_directory.exists()
+
+
+def test_parametric_pipe_sizes_reject_coaxial_targets() -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / "Network_Sizing_Study_3GHE_6HP_BUPCRS_Enumerated.json")
+    coaxial = load_input_file(demos / "find_design_near_square_coaxial.json")["ground_heat_exchangers"]["ghe1"]["pipe"]
+    data["ground_heat_exchangers"]["ghe_2"]["pipe"] = coaxial
+
+    (diagnostic,) = validate_input_data(data)
+    assert "varies U-tube diameters, but ghe_2 uses a coaxial pipe" in diagnostic.message
+    del data["parametric_study"]["pipe_inner_outer_diameters_m"]
+    assert not validate_input_data(data)
+
+
 # Python reads the floats as nonfinite and keeps the integer exact, but no calculation can use either.
 @pytest.mark.parametrize("literal", ["1e400", "-1e400", "NaN", "Infinity", "9" * 400])
 @pytest.mark.parametrize("component", ["ground_heat_exchangers", "buildings"])
@@ -785,6 +823,27 @@ def test_validation_requires_pipes_inside_the_borehole(demo: str, pipe: dict, me
         assert diagnostics == []
     else:
         assert diagnostics[0].message == f"GHE 'ghe1' pipe does not fit inside its borehole: {message}."
+
+
+@pytest.mark.parametrize(("largest_outer", "fits"), [(0.06, True), (0.065, False)])
+def test_validation_requires_study_pipes_inside_the_borehole(largest_outer: float, fits: bool) -> None:
+    data = load_input_file(
+        Path(__file__).parents[2] / "demos" / "Network_Sizing_Study_3GHE_6HP_BUPCRS_Combinatorial.json"
+    )
+    data["parametric_study"]["pipe_inner_outer_diameters_m"] = [
+        {"values": [0.03, 0.05], "parameter_range": False},
+        {"values": [0.04, largest_outer], "parameter_range": False},
+    ]
+
+    diagnostics = validate_input_data(data)
+
+    if fits:
+        assert diagnostics == []
+    else:
+        assert diagnostics[0].message.startswith(
+            f"parametric_study.pipe_inner_outer_diameters_m includes an outer diameter of {largest_outer} m, which "
+            "does not fit inside the borehole of GHE 'ghe_1': a shank_spacing_m of 0.01856 m"
+        )
 
 
 @pytest.mark.parametrize("years", [10**400, 2**63])

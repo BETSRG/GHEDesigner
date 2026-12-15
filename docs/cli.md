@@ -45,6 +45,10 @@ Each entry in the district sizing coordinates JSON records the iteration label i
 under each field ID. When a field itself is named `name`, its coordinates keep that key and the iteration
 label is stored in `__iteration_name`.
 
+In parametric-study CSVs, the `Updated Topology` cell contains JSON. Each pair lists the moved component and
+its predecessor in order. A baseline with no topology moves is recorded as `[]`, which includes every row of a study
+that does not vary the topology.
+
 Validate an input file without creating outputs:
 
 ```bash

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import copy
 import json
 import logging
 import re
@@ -8,7 +9,7 @@ import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
-from itertools import islice, pairwise
+from itertools import islice, pairwise, product
 from math import isfinite
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from ghedesigner.constants import (
 )
 from ghedesigner.ghe.domains import rectangular_borehole_counts
 from ghedesigner.heat_pump_fixed_cop import get_standalone_cop, validate_fixed_cop
-from ghedesigner.network import NetworkType, validate_network_data
+from ghedesigner.network import NetworkType, apply_topology_update, validate_network_data
 from ghedesigner.utilities import (
     HPmodel,
     constant_cop_temperature,
@@ -695,6 +696,158 @@ def validate_run_configuration(data: dict[str, Any]) -> None:
             "or give each network field a fixed_borefield."
         )
     _validate_district_search_layouts(data, unsized)
+
+    study = data.get("parametric_study")
+    if study is not None:
+        _validate_parametric_study_ids(data, study)
+        _validate_parametric_study_counts(study)
+        _validate_parametric_study_values(data, study)
+
+
+def _validate_parametric_study_ids(data: dict[str, Any], study: dict[str, Any]) -> None:
+    station_ids = [station["component_id"] for station in data["network"]["stations"]]
+    network_fields = [name for name in station_ids if name in data["ground_heat_exchangers"]]
+    unknown = [name for name in study["ground_heat_exchanger_ids_to_modify"] if name not in network_fields]
+    if unknown:
+        raise ValueError(
+            f"parametric_study.ground_heat_exchanger_ids_to_modify lists {', '.join(unknown)}, which "
+            f"{'is not a network GHE' if len(unknown) == 1 else 'are not network GHEs'}. "
+            f"Network GHEs: {', '.join(network_fields)}."
+        )
+    if "pipe_inner_outer_diameters_m" in study:
+        coaxial = [
+            name
+            for name in study["ground_heat_exchanger_ids_to_modify"]
+            if data["ground_heat_exchangers"][name]["pipe"]["arrangement"] == "coaxial"
+        ]
+        if coaxial:
+            raise ValueError(
+                "parametric_study.pipe_inner_outer_diameters_m varies U-tube diameters, but "
+                f"{', '.join(coaxial)} {'uses a coaxial pipe' if len(coaxial) == 1 else 'use coaxial pipes'}."
+            )
+    for index, topology_update in enumerate(study.get("updated_topology", []), start=1):
+        try:
+            apply_topology_update(copy.deepcopy(data["network"]), topology_update)
+        except ValueError as error:
+            raise ValueError(f"parametric_study.updated_topology option {index}: {error}") from error
+
+
+STUDY_VALUE_KEYS = (
+    "maximum_entering_fluid_temperature_modifications_c",
+    "minimum_entering_fluid_temperature_modifications_c",
+    "grout_thermal_conductivities_w_per_m_k",
+    "borehole_active_lengths_m",
+)
+
+
+def _study_value_count(entry: dict[str, Any]) -> int:
+    """Return how many values a study parameter takes: a list's length, or a range's sample count."""
+    return int(entry["values"][2]) if entry["parameter_range"] else len(entry["values"])
+
+
+def _validate_parametric_study_counts(study: dict[str, Any]) -> None:
+    counts = {key: _study_value_count(study[key]) for key in STUDY_VALUE_KEYS if key in study}
+    if "pipe_inner_outer_diameters_m" in study:
+        inner, outer = (_study_value_count(entry) for entry in study["pipe_inner_outer_diameters_m"])
+        if inner != outer:
+            raise ValueError(
+                "parametric_study.pipe_inner_outer_diameters_m pairs each inner diameter with an outer diameter, but "
+                f"it has {inner} inner and {outer} outer diameters."
+            )
+        counts["pipe_inner_outer_diameters_m"] = inner
+    if "updated_topology" in study:
+        counts["updated_topology"] = len(study["updated_topology"])
+    swept = {key: count for key, count in counts.items() if count != 1}
+    if study["study_type"] == "enumerate" and len(set(swept.values())) > 1:
+        raise ValueError(
+            "An 'enumerate' parametric study steps through its parameters together, so each needs the same number "
+            f"of values, or one: {', '.join(f'{key} has {count}' for key, count in swept.items())}."
+        )
+
+
+def _study_samples(entry: dict[str, Any], expand: bool = False) -> list[float]:
+    """Return the values of a study parameter that bound its limits.
+
+    A range changes linearly, so its ends bound any linear limit. It is expanded only to pair it with a list.
+    """
+    values = entry["values"]
+    if not entry["parameter_range"]:
+        return list(values)
+    start, stop, count = values
+    if expand:
+        return [float(value) for value in np.linspace(start, stop, count)]
+    return [start] if count == 1 else [start, stop]
+
+
+def _paired_study_samples(first: dict[str, Any], second: dict[str, Any]) -> list[tuple[float, float]]:
+    """Return the value pairs that bound two study parameters taken together by index."""
+    first_count, second_count = _study_value_count(first), _study_value_count(second)
+    if first_count == 1 or second_count == 1:
+        return list(product(_study_samples(first), _study_samples(second)))
+    # The counts are equal. Two ranges change linearly together, so their ends bound every pair.
+    if first["parameter_range"] and second["parameter_range"]:
+        return list(zip(_study_samples(first), _study_samples(second), strict=True))
+    return list(zip(_study_samples(first, expand=True), _study_samples(second, expand=True), strict=True))
+
+
+def _validate_parametric_study_values(data: dict[str, Any], study: dict[str, Any]) -> None:
+    """Check that each study value keeps the input it replaces within that input's limits."""
+    ghes = data["ground_heat_exchangers"]
+    grout = study.get("grout_thermal_conductivities_w_per_m_k")
+    if grout is not None and (lowest := min(_study_samples(grout))) <= 0:
+        raise ValueError(
+            f"parametric_study.grout_thermal_conductivities_w_per_m_k requires positive values (found {lowest})."
+        )
+    lengths = study.get("borehole_active_lengths_m")
+    if lengths is not None:
+        shortest = min(_study_samples(lengths))
+        if shortest <= 0:
+            raise ValueError(f"parametric_study.borehole_active_lengths_m requires positive values (found {shortest}).")
+        for name in study["ground_heat_exchanger_ids_to_modify"]:
+            ghe = ghes[name]
+            # The study length replaces a sized field's maximum length.
+            if "design" in ghe and shortest < (minimum := ghe["design"]["minimum_active_borehole_length_m"]):
+                raise ValueError(
+                    f"parametric_study.borehole_active_lengths_m includes {shortest} m, which as the maximum active "
+                    f"borehole length of GHE '{name}' is below its minimum of {minimum} m."
+                )
+    pipes = study.get("pipe_inner_outer_diameters_m")
+    if pipes is not None:
+        for inner, outer in _paired_study_samples(*pipes):
+            if not 0 < inner < outer:
+                raise ValueError(
+                    f"parametric_study.pipe_inner_outer_diameters_m pairs inner diameter {inner} m with outer "
+                    f"diameter {outer} m. Each inner diameter must be positive and below its outer diameter."
+                )
+        # A larger pipe fits less easily, both against the borehole wall and against the other pipes.
+        largest = max(_study_samples(pipes[1]))
+        for name in study["ground_heat_exchanger_ids_to_modify"]:
+            ghe = ghes[name]
+            if (problem := pipe_fit_problem(ghe["pipe"], ghe["borehole"]["diameter_m"], largest)) is not None:
+                raise ValueError(
+                    f"parametric_study.pipe_inner_outer_diameters_m includes an outer diameter of {largest} m, which "
+                    f"does not fit inside the borehole of GHE '{name}': {problem}."
+                )
+    lower_key, upper_key = (f"{limit}_entering_fluid_temperature_modifications_c" for limit in ("minimum", "maximum"))
+    if lower_key in study or upper_key in study:
+        unchanged = {"values": [0.0], "parameter_range": False}
+        lower, upper = study.get(lower_key, unchanged), study.get(upper_key, unchanged)
+        changes = (
+            list(product(_study_samples(lower), _study_samples(upper)))
+            if study["study_type"] == "combination"
+            else _paired_study_samples(lower, upper)
+        )
+        for name, building in data.get("buildings", {}).items():
+            if not all(key in building for key in EFT_LIMIT_KEYS):
+                continue
+            minimum, maximum = (building[key] for key in EFT_LIMIT_KEYS)
+            for lower_change, upper_change in changes:
+                if minimum + lower_change >= maximum + upper_change:
+                    raise ValueError(
+                        f"parametric_study changes the entering fluid temperature limits of building '{name}' by "
+                        f"{lower_change} °C (minimum) and {upper_change} °C (maximum), which puts its minimum of "
+                        f"{minimum} °C at or above its maximum of {maximum} °C."
+                    )
 
 
 EFT_LIMIT_KEYS = ("minimum_entering_fluid_temperature_c", "maximum_entering_fluid_temperature_c")
