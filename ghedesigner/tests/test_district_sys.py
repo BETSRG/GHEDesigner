@@ -112,6 +112,24 @@ class TestDistrictSys(GHEBaseTest):
         assert ghx.aggregator.response_ages[0] == pytest.approx(2.0 * 3600.0)
         assert history_term == pytest.approx(-1.0)
 
+    def test_stagnant_horizontal_segments_balance_ground_heat_with_storage(self):
+        path = self.demos_path / "simulate_1_pipe_3_ghe_6_bldg_district_LOADAGGHOURLY_horizontal.json"
+        data = load_input_file(path)
+        data["network"]["mass_flow_control"]["minimum_distribution_mass_flow_rate_kg_per_s"] = 0.0
+        system = GHEHPSystem(path, data)
+        system.num_timesteps = 2
+        for building in system.buildings:
+            building.htg_vals[:2] = [4000, 0]
+            building.clg_vals[:2] = 0
+        system.solve_system()
+        assert system.m_flow_loop[0] > 0
+        assert system.m_flow_loop[1] == 0
+        for pipe in system.horizontal_by_id.values():
+            storage = pipe.C_f_seg * (pipe.t_mean_seg[:, 2] - pipe.t_mean_seg[:, 1]) / 3600
+            ground = pipe.q_seg[:, 2] * pipe.L_seg
+            assert np.any(np.abs(ground) > 1e-6)
+            np.testing.assert_allclose(ground + storage, 0.0, atol=1e-8)
+
     def assert_simulation_output_matches_baseline(self, system: GHEHPSystem, baseline_name: str):
         baseline_path = self.test_data_directory / baseline_name
         with TemporaryDirectory() as tmp_dir:

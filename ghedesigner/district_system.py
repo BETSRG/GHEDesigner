@@ -3000,22 +3000,6 @@ class GHEHPSystem:
         horizontal.compute_history_terms(idx_timestep)
         segment_indices = self.network_horizontal_indices[branch.id]
         mass_cp = abs(branch.mass_flow) * horizontal.cp
-        if abs(branch.mass_flow) <= FLOW_TOLERANCE:
-            for segment_number, (mean_index, heat_transfer_index, outlet_index) in enumerate(segment_indices):
-                inlet_index = upstream_index if segment_number == 0 else segment_indices[segment_number - 1][2]
-                equations = [
-                    ({inlet_index: 1.0, outlet_index: -1.0}, 0.0),
-                    ({mean_index: 2.0, inlet_index: -1.0, outlet_index: -1.0}, 0.0),
-                    ({heat_transfer_index: 1.0}, 0.0),
-                ]
-                for coefficients, rhs in equations:
-                    row = np.zeros(self.network_matrix_size, dtype=float)
-                    for column, coefficient in coefficients.items():
-                        row[column] = coefficient
-                    matrix_rows.append(row)
-                    matrix_rhs.append(rhs)
-            return
-
         dt_sec = (horizontal.time_array[idx_timestep] - horizontal.time_array[idx_timestep - 1]) * SEC_IN_HR
         cap_coeff = horizontal.C_f_seg / dt_sec
         current_time_sec = horizontal.time_array[idx_timestep] * SEC_IN_HR
@@ -3049,8 +3033,12 @@ class GHEHPSystem:
                 response_rhs += horizontal.y_cross[idx_timestep] * (-current_ugt - partner_previous_mean + previous_ugt)
 
             mean_row = np.zeros(self.network_matrix_size, dtype=float)
-            mean_row[inlet_index] = -1.0
-            mean_row[mean_index] = 2.0
+            if abs(branch.mass_flow) <= FLOW_TOLERANCE:
+                # Stagnant fluid still exchanges heat with the soil and stores it locally.
+                mean_row[mean_index] = 1.0
+            else:
+                mean_row[inlet_index] = -1.0
+                mean_row[mean_index] = 2.0
             mean_row[outlet_index] = -1.0
 
             energy_row = np.zeros(self.network_matrix_size, dtype=float)
