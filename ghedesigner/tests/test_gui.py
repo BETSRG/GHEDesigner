@@ -4,7 +4,6 @@ import json
 import os
 import sys
 import time
-from os.path import relpath
 from pathlib import Path
 
 import pytest
@@ -540,12 +539,16 @@ def test_gui_validation_uses_input_name_to_find_unused_load_conflicts(query: str
     assert result["requires_input_directory"] is required
 
 
-def test_home_relative_load_path_works_from_gui_run_directory(tmp_path: Path) -> None:
+def test_home_relative_load_path_works_from_gui_run_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     document = _demo("find_design_rectangle_single_u_tube_bldg_loads.json")
     building = next(iter(document["buildings"].values()))
     source = building["total_load_source"]
-    csv_path = DEMOS_DIRECTORY / source["file_path"]
-    source["file_path"] = str(Path("~") / relpath(csv_path, Path.home()))
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    monkeypatch.setenv("USERPROFILE" if os.name == "nt" else "HOME", str(home_dir))
+    csv_path = home_dir / "loads.csv"
+    csv_path.write_bytes((DEMOS_DIRECTORY / source["file_path"]).read_bytes())
+    source["file_path"] = "~/loads.csv"
 
     def check_input(input_path: Path, output_directory: Path) -> list[str]:
         validate_input_file(input_path)
