@@ -168,8 +168,7 @@ def run_manager_from_cli(input_path, output_directory, validate_only, convert):
             validate_input_file(input_path)
             print("Valid input file.")
             sys.exit(0)
-        except ValidationError as ve:
-            print(ve)
+        except ValidationError:
             sys.exit(1)
 
     if convert:
@@ -192,7 +191,10 @@ def run_manager_from_cli(input_path, output_directory, validate_only, convert):
 
     output_path = Path(output_directory).resolve()
 
-    return_code = run(input_path, output_path)
+    try:
+        return_code = run(input_path, output_path)
+    except (ValueError, OSError) as error:
+        raise click.ClickException(str(error)) from error
     sys.exit(return_code)
 
 

@@ -9,13 +9,28 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from itertools import islice
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft7Validator
+from jsonschema import Draft7Validator, validators
 from jsonschema.exceptions import ValidationError
 
-from ghedesigner.network import validate_network_data
+from ghedesigner.constants import (
+    SIMULATION_CONSTANT_COP_COOLING_OFFSET,
+    SIMULATION_CONSTANT_COP_HEATING_OFFSET,
+)
+from ghedesigner.heat_pump_fixed_cop import get_standalone_cop, validate_fixed_cop
+from ghedesigner.network import NetworkType, validate_network_data
+from ghedesigner.utilities import (
+    HPmodel,
+    constant_cop_temperature,
+    get_loads,
+    iter_building_load_sources,
+    iter_load_csv_sources,
+    resolve_load_path,
+    validate_nonnegative_loads,
+)
 
 LOGGER = logging.getLogger("ghedesigner.gui.validation")
 MAX_GUI_SCHEMA_ERRORS = 100
@@ -144,10 +159,13 @@ def _summarize_oneof(err: ValidationError) -> list[str]:
         )
         return lines
 
-    # Group suberrors by which branch they came from (best-effort: keep in order)
-    for i, sub in enumerate(err.context[:MAX_ONE_OF_SUGGESTIONS], start=1):
-        p = _format_path([sub.path])
-        lines.append(f"Variant {i} failed at {p}: {sub.message}")
+    # A variant whose discriminator, such as a pipe arrangement, does not match is not the one the input meant, so
+    # list the others' errors first: they include, for example, a coaxial pipe's diameter bounds.
+    mismatched_variants = {sub.relative_schema_path[0] for sub in err.context if sub.validator in ("const", "enum")}
+    ordered = sorted(err.context, key=lambda sub: sub.relative_schema_path[0] in mismatched_variants)
+    for sub in ordered[:MAX_ONE_OF_SUGGESTIONS]:
+        p = _format_path(list(sub.path))
+        lines.append(f"Variant {sub.relative_schema_path[0] + 1} failed at {p}: {sub.message}")
     omitted = len(err.context) - MAX_ONE_OF_SUGGESTIONS
     if omitted > 0:
         lines.append(f"{omitted} additional variant errors were omitted.")
@@ -155,8 +173,36 @@ def _summarize_oneof(err: ValidationError) -> list[str]:
     return lines
 
 
+# Integer inputs become array sizes and indices, which hold 64-bit integers.
+INTEGER_RANGE = range(-(2**63), 2**63)
+
+
+def _is_integer(_checker: Any, instance: Any) -> bool:
+    # Draft 7 counts whole floats such as 2.0 as integers, but sample counts and column numbers must be exact.
+    return isinstance(instance, int) and not isinstance(instance, bool) and instance in INTEGER_RANGE
+
+
+def _is_number(_checker: Any, instance: Any) -> bool:
+    # Python reads 1e400 and NaN as nonfinite floats, and integers of any size, none of which the calculations accept.
+    if isinstance(instance, bool) or not isinstance(instance, int | float):
+        return False
+    try:
+        return isfinite(instance)
+    except OverflowError:
+        return False
+
+
+InputValidator = validators.extend(
+    Draft7Validator,
+    type_checker=Draft7Validator.TYPE_CHECKER.redefine_many({"integer": _is_integer, "number": _is_number}),
+)
+
+
 def _suggest_fix(err: ValidationError) -> list[str]:
     fix: list[str] = []
+
+    if err.validator == "not" and "description" in err.schema:
+        return [err.schema["description"]]
 
     if err.validator == "required":
         # err.validator_value is typically a list of required keys
@@ -187,6 +233,13 @@ def _suggest_fix(err: ValidationError) -> list[str]:
     if err.validator == "type":
         expected = err.validator_value
         fix.append(f"Ensure the value is of type: {expected}")
+        if isinstance(err.instance, int | float) and not isinstance(err.instance, bool):
+            if expected == "integer" and isinstance(err.instance, float):
+                fix.append("Write whole numbers without a decimal point, such as 2 rather than 2.0.")
+            elif expected == "integer":
+                fix.append("Use a whole number within the range of a 64-bit integer.")
+            else:
+                fix.append("Use a finite number within the range of a double-precision float.")
         return fix
 
     if err.validator in ("oneOf", "anyOf"):
@@ -208,7 +261,7 @@ def load_input_schema() -> dict[str, Any]:
 
 @cache
 def _input_validator() -> Draft7Validator:
-    return Draft7Validator(load_input_schema())
+    return InputValidator(load_input_schema())
 
 
 def _diagnostic_from_error(error: ValidationError, source: str = "schema") -> InputDiagnostic:
@@ -224,8 +277,256 @@ def _diagnostic_from_error(error: ValidationError, source: str = "schema") -> In
     )
 
 
+def validate_sizing_load_sources(data: dict[str, Any]) -> None:
+    """Check GHE sizing load sources and the heat pump inputs on building loads."""
+    buildings = data.get("buildings", {})
+    ghes = data["ground_heat_exchangers"]
+    if data.get("network") is None:
+        if not ghes:
+            raise ValueError("A standalone input requires at least one ground heat exchanger.")
+        if any(not name.strip() for name in ghes):
+            raise ValueError("Ground heat exchanger IDs must contain a non-whitespace character for CSV output.")
+        if buildings and (len(ghes) != 1 or len(buildings) != 1):
+            raise ValueError("Standalone building loads require exactly one building and one ground heat exchanger.")
+    elif not any(station["component_id"] in ghes for station in data["network"]["stations"]):
+        # Without a ground heat exchanger, the network's loop temperatures have no reference.
+        raise ValueError("A network requires at least one ground heat exchanger station.")
+    for name, ghe in ghes.items():
+        if "fixed_borefield" in ghe:
+            sizing_inputs = [key for key in ("borefield_layout_constraints", "design") if key in ghe]
+            if sizing_inputs:
+                raise ValueError(
+                    f"GHE '{name}' defines fixed_borefield and {' and '.join(sizing_inputs)}. Remove fixed_borefield "
+                    "to size the field, or remove the sizing inputs to simulate the fixed field."
+                )
+            continue
+        if data.get("network") is not None:
+            if "loads" in ghe:
+                raise ValueError(
+                    f"Unsized GHE '{name}' defines ground loads, but district sizing uses building loads. Remove loads."
+                )
+            continue
+        if buildings and "loads" in ghe:
+            raise ValueError(f"Unsized GHE '{name}' defines ground loads alongside building loads. Choose one source.")
+        if not buildings and "loads" not in ghe:
+            raise ValueError(f"Unsized GHE '{name}' requires ground loads when no building loads are provided.")
+        if len(ghes) == 1 and len(buildings) == 1:
+            for building_name, key, source in iter_building_load_sources(buildings):
+                get_standalone_cop(building_name, key, source)
+
+    for name, ghe in ghes.items():
+        if "heat_transfer_rate_values_w" in ghe.get("loads", {}):
+            get_loads(name, "loads", ghe["loads"])
+    for building_name, key, source in iter_building_load_sources(buildings):
+        if "heat_transfer_rate_values_w" in source:
+            get_loads(building_name, key, source)
+
+    if data.get("network") is not None or any("fixed_borefield" not in ghe for ghe in ghes.values()):
+        for building_name, key, source in iter_building_load_sources(buildings):
+            if "heat_transfer_rate_values_w" in source:
+                _validate_mode_loads(building_name, key, source["heat_transfer_rate_values_w"])
+
+    if data.get("network") is not None:
+        _validate_district_sizing_limits(data)
+        heat_pumps = data.get("heat_pumps", {})
+        constant_cop = data.get("simulation_control", {}).get("constant_cop", False)
+        hybrid = data.get("simulation_control", {}).get("load_method") == "hybrid"
+        if hybrid and not any(station["component_id"] in buildings for station in data["network"]["stations"]):
+            raise ValueError(
+                "The hybrid load method requires at least one network building, whose loads set its time steps. "
+                "Use the hourly load method for a network without buildings."
+            )
+        for building_name, key, source in iter_building_load_sources(buildings):
+            if "heat_pump_id" in source and source["heat_pump_id"] not in heat_pumps:
+                raise ValueError(
+                    f"Building '{building_name}' references unknown heat_pump_id '{source['heat_pump_id']}' "
+                    f"in {key}. Use an ID defined in heat_pumps."
+                )
+            if "heat_pump_cop" in source:
+                validate_fixed_cop(building_name, key, source["heat_pump_cop"])
+                # The hybrid method recovers heating loads from ground extraction, which is zero at a COP of 1.
+                if hybrid and key != "cooling_load_source" and source["heat_pump_cop"] == 1:
+                    raise ValueError(
+                        f"Building '{building_name}' requires heat_pump_cop above 1 in {key} with the hybrid load "
+                        "method, which recovers heating loads from ground extraction."
+                    )
+            elif "heat_pump_id" in source:
+                _validate_heat_pump_ratios(data, building_name, key, source["heat_pump_id"])
+            # District buildings use a fixed COP only under constant_cop; otherwise they need a performance map.
+            if "heat_pump_id" in source or (constant_cop and "heat_pump_cop" in source):
+                continue
+            if constant_cop:
+                raise ValueError(f"Building '{building_name}' requires heat_pump_cop or heat_pump_id in {key}.")
+            raise ValueError(
+                f"Building '{building_name}' requires heat_pump_id in {key} because simulation_control.constant_cop "
+                "is false. A fixed heat_pump_cop applies only when constant_cop is true."
+            )
+
+
+def _validate_heat_pump_ratios(data: dict[str, Any], building_name: str, key: str, heat_pump_id: str) -> None:
+    """Check the map at every temperature relevant to this building's active operating modes."""
+    controls = data["simulation_control"]
+    ugt = data["soil"]["undisturbed_ground_temperature_c"]
+    hp = HPmodel(heat_pump_id, data["heat_pumps"][heat_pump_id], ugt)
+    building = data["buildings"][building_name]
+    for mode in ("heating", "cooling"):
+        if key not in ("total_load_source", f"{mode}_load_source"):
+            continue
+        heating = mode == "heating"
+        if heating:
+            evaluate, low, high = hp.heating_ratio, hp.heating_min_temp, hp.heating_max_temp
+            quadratic, linear, offset = hp.a_htg, hp.b_htg, -SIMULATION_CONSTANT_COP_HEATING_OFFSET
+        else:
+            evaluate, low, high = hp.cooling_ratio, hp.cooling_min_temp, hp.cooling_max_temp
+            quadratic, linear, offset = hp.a_clg, hp.b_clg, SIMULATION_CONSTANT_COP_COOLING_OFFSET
+
+        label = f"Building '{building_name}' uses heat pump '{heat_pump_id}', whose {mode} heat transfer ratio"
+        temp_key = f"{mode}_cop_evaluation_temperature_c"
+        if controls["load_method"] == "hybrid":
+            temperature = building.get(temp_key, ugt)
+            ratio = evaluate(temperature)
+            if not isfinite(ratio) or not (0 < ratio < 1 if heating else ratio > 1):
+                raise ValueError(
+                    f"{label} is {ratio:.4g} at {temperature} °C. Hybrid load conversion requires a heating ratio "
+                    "strictly between 0 and 1 and a cooling ratio above 1."
+                )
+
+        if controls["constant_cop"]:
+            temperatures = [building.get(temp_key, constant_cop_temperature(ugt, offset))]
+        else:
+            # The solver clamps temperatures to the fitted interval. A quadratic reaches its extrema at an
+            # endpoint or its vertex, so checking these points covers every possible inlet temperature.
+            temperatures = [low, high]
+            if quadratic != 0:
+                vertex = -0.5 * linear / quadratic
+                if low < vertex < high:
+                    temperatures.append(vertex)
+        for temperature in temperatures:
+            ratio = evaluate(temperature)
+            if not isfinite(ratio) or not (0 <= ratio < 1 if heating else ratio > 1):
+                raise ValueError(
+                    f"{label} is {ratio:.4g} at {temperature} °C. A finite heating COP of at least 1 requires "
+                    "a heating ratio from 0 up to but excluding 1. A positive cooling COP requires a ratio above 1."
+                )
+
+
+def _unsized_network_fields(data: dict[str, Any]) -> list[str]:
+    station_ids = [station["component_id"] for station in data["network"]["stations"]]
+    ghes = data["ground_heat_exchangers"]
+    return [name for name in station_ids if name in ghes and "fixed_borefield" not in ghes[name]]
+
+
+# The maximum spacings of a bi_rectangle_constrained layout, which standalone sizing applies as a pair.
+MAXIMUM_SPACING_KEYS = ("maximum_borehole_spacing_x_m", "maximum_borehole_spacing_y_m")
+
+# The layout methods each district search method can size.
+SEARCH_METHOD_LAYOUTS = {
+    "global_bupcrs": ("bi_rectangle_constrained",),
+    "global_bupcrs_br": ("bi_rectangle_constrained",),
+    "global_rowwise": ("rowwise",),
+    "nelder_mead": ("near_square", "bi_rectangle_constrained"),
+}
+
+
+def _validate_district_search_layouts(data: dict[str, Any], unsized: list[str]) -> None:
+    search_method = data["simulation_control"]["search_method"]
+    layouts = SEARCH_METHOD_LAYOUTS.get(search_method)
+    if not unsized or layouts is None:
+        return
+    constraints = {name: data["ground_heat_exchangers"][name]["borefield_layout_constraints"] for name in unsized}
+    mismatched = [
+        f"{name} uses {layout['method']}" for name, layout in constraints.items() if layout["method"] not in layouts
+    ]
+    if mismatched:
+        raise ValueError(
+            f"search_method '{search_method}' can size only {' or '.join(layouts)} layouts, but "
+            f"{', '.join(mismatched)}. Choose a matching search_method or layout method."
+        )
+    # District searches size constrained fields from their minimum spacing alone: global BUPCRS lays one grid over
+    # every field, and the other searches need the one-dimensional domain that maximum spacings replace.
+    spaced = [name for name, layout in constraints.items() if any(key in layout for key in MAXIMUM_SPACING_KEYS)]
+    if spaced:
+        raise ValueError(
+            f"search_method '{search_method}' spaces bi_rectangle_constrained fields from minimum_borehole_spacing_m "
+            f"alone and cannot apply a maximum spacing, but {', '.join(spaced)} set "
+            f"{' or '.join(MAXIMUM_SPACING_KEYS)}. Remove the maximum spacings."
+        )
+    if search_method == "global_rowwise":
+        # Row-wise search applies one target spacing to every sized field.
+        minimum = max(layout["minimum_borehole_spacing_m"] for layout in constraints.values())
+        maximum = min(layout["maximum_borehole_spacing_m"] for layout in constraints.values())
+        if minimum > maximum:
+            raise ValueError(
+                "search_method 'global_rowwise' uses one borehole spacing for every sized field, but their spacing "
+                f"ranges do not overlap: the largest minimum is {minimum} m and the smallest maximum is {maximum} m."
+            )
+
+
+def validate_run_configuration(data: dict[str, Any]) -> None:
+    """Check that the requested workflow can run the supplied components."""
+    if data.get("network") is None:
+        if "parametric_study" in data:
+            raise ValueError(
+                "A parametric study requires a district network. Add a network or remove parametric_study."
+            )
+        load_method = data.get("simulation_control", {}).get("load_method", "hybrid")
+        if load_method != "hybrid" and any(
+            "fixed_borefield" not in ghe for ghe in data["ground_heat_exchangers"].values()
+        ):
+            raise ValueError(
+                "Standalone sizing uses the hybrid load method. "
+                f"Omit load_method or change '{load_method}' to 'hybrid'."
+            )
+        return
+
+    # The district system checks these only once it starts, after hybrid runs have processed every load.
+    if data.get("source_sink_heat_exchangers") and data["network"]["type"] != NetworkType.ONE_PIPE:
+        raise ValueError(
+            "Source/sink heat exchangers require a one_pipe network. Set network.type to one_pipe, or remove "
+            "source_sink_heat_exchangers."
+        )
+    if (
+        data["simulation_control"].get("horizontal_simulation_considered")
+        and data.get("horizontal_piping")
+        and not data["soil"].get("ground_temperature_model")
+    ):
+        raise ValueError(
+            "Simulating horizontal piping requires soil.ground_temperature_model. Add it, or set "
+            "simulation_control.horizontal_simulation_considered to false."
+        )
+
+    unsized = _unsized_network_fields(data)
+    if unsized and data["simulation_control"].get("search_method") == "simulation_only":
+        raise ValueError(
+            f"search_method 'simulation_only' cannot size {', '.join(unsized)}. Choose a sizing search_method "
+            "or give each network field a fixed_borefield."
+        )
+    _validate_district_search_layouts(data, unsized)
+
+
+EFT_LIMIT_KEYS = ("minimum_entering_fluid_temperature_c", "maximum_entering_fluid_temperature_c")
+
+
+def _validate_district_sizing_limits(data: dict[str, Any]) -> None:
+    """Require a building temperature limit when the district sizes any field."""
+    if not _unsized_network_fields(data):
+        return
+    station_ids = {station["component_id"] for station in data["network"]["stations"]}
+    buildings = data.get("buildings", {})
+    if not any(key in buildings[name] for name in station_ids & buildings.keys() for key in EFT_LIMIT_KEYS):
+        raise ValueError(
+            "District sizing requires minimum_entering_fluid_temperature_c or maximum_entering_fluid_temperature_c "
+            "on at least one network building. Without a limit, sizing selects the smallest field."
+        )
+
+
+def _validate_mode_loads(name: str, key: str, values: list[float]) -> None:
+    if key in ("heating_load_source", "cooling_load_source"):
+        validate_nonnegative_loads(values, key.removesuffix("_load_source"), name)
+
+
 def validate_input_data(instance: dict[str, Any]) -> list[InputDiagnostic]:
-    """Return all input diagnostics without printing or raising."""
+    """Validate an in-memory document without opening its referenced load files."""
     started = time.perf_counter()
     errors = list(islice(_input_validator().iter_errors(instance), MAX_GUI_SCHEMA_ERRORS + 1))
     truncated = len(errors) > MAX_GUI_SCHEMA_ERRORS
@@ -253,6 +554,8 @@ def validate_input_data(instance: dict[str, Any]) -> list[InputDiagnostic]:
 
     try:
         validate_network_data(instance)
+        validate_sizing_load_sources(instance)
+        validate_run_configuration(instance)
     except ValueError as error:
         semantic_error = ValidationError(str(error))
         diagnostics = [_diagnostic_from_error(semantic_error, source="semantic")]
@@ -272,14 +575,29 @@ def validate_input_file(input_file_path: Path) -> None:
     """
     Validate input file against the schema with clearer, structured error messages.
     """
-    instance = json.loads(input_file_path.read_text())
+    try:
+        if input_file_path.exists() and not input_file_path.is_file():
+            raise ValueError("Expected a regular JSON file.")
+        instance = json.loads(input_file_path.read_text(encoding="utf-8-sig"))
+    # ValueError also covers integers too long to read, besides malformed JSON and text.
+    except (ValueError, OSError) as error:
+        message = f"Cannot read JSON input '{input_file_path}': {error}"
+        print(message, file=sys.stderr)
+        raise ValidationError(message) from error
     schema = load_input_schema()
 
-    validator = Draft7Validator(schema)
+    validator = InputValidator(schema)
     errors = list(validator.iter_errors(instance))
     if not errors:
         try:
             validate_network_data(instance)
+            validate_sizing_load_sources(instance)
+            validate_run_configuration(instance)
+            input_directory = input_file_path.resolve().parent
+            for name, key, source in iter_load_csv_sources(instance):
+                path = resolve_load_path(source["file_path"], input_directory)
+                values = get_loads(name, key, {**source, "file_path": path})
+                _validate_mode_loads(name, key, values)
         except ValueError as error:
             errors = [ValidationError(str(error))]
         else:

@@ -64,14 +64,32 @@ Horizontal pipe heat transfer additionally uses `soil.ground_temperature_model`,
 | `load_method`                      | `hybrid`, `hourly`, or `load_aggregation_hourly`.                                           |
 | `search_method`                    | `global_bupcrs`, `global_bupcrs_br`, `global_rowwise`, `nelder_mead`, or `simulation_only`. |
 | `constant_cop`                     | Use fixed-COP load conversion instead of full performance-map calculations.                 |
-| `exhaustive_search`                | Search all applicable GHE design candidates.                                                |
+| `exhaustive_search`                | Search all applicable GHE design candidates, then keep the best one.                        |
 | `horizontal_simulation_considered` | Include thermal effects from `horizontal_piping`.                                           |
 | `horizontal_segments`              | Positive integer number of calculation segments per horizontal pipe.                        |
 
-Provide exactly one of `simulation_years` or `sizing_years`, according to the workflow. When `simulation_years` is
-used, every other control in the table is required, even when a feature is disabled.
+A district input with a `network` requires `simulation_control.simulation_years` and every non-duration control in
+the table, even when a feature is disabled. Standalone sizing requires `simulation_control.sizing_years` whenever
+at least one GHE needs sizing. Standalone sizing uses `hybrid`; omit `load_method` or set it to `hybrid`.
+A standalone g-function export with only fixed fields can omit `simulation_control`.
+When supplying controls, provide exactly one duration. `simulation_only` requires every network GHE to have a
+`fixed_borefield`; a district with a field to size must use one of the search methods. Each search method sizes
+only certain layout methods, so every field to size must use one of them:
+
+| `search_method`                       | Layout methods it can size                                                      |
+| ------------------------------------- | ------------------------------------------------------------------------------- |
+| `global_bupcrs` or `global_bupcrs_br` | `bi_rectangle_constrained`, with one grid at least the largest minimum spacing  |
+| `global_rowwise`                      | `rowwise`, with borehole spacing ranges that overlap, since one spacing is used |
+| `nelder_mead`                         | `near_square` or `bi_rectangle_constrained`                                     |
+
+District searches size `bi_rectangle_constrained` fields from `minimum_borehole_spacing_m` alone, so they reject
+`maximum_borehole_spacing_x_m` and `maximum_borehole_spacing_y_m`. Standalone sizing applies the two maximums only as a
+pair, so a standalone field sets both or neither.
 
 ## Loads and buildings
+
+For sizing, either supply building loads or provide a `loads` entry on every unsized GHE. When buildings supply the
+loads, omit `loads` from each unsized GHE.
 
 A load source supplies values in one of three ways:
 
@@ -79,33 +97,51 @@ A load source supplies values in one of three ways:
 - To select a CSV column by name, supply `file_path` and a `column_name` that appears exactly once in the header.
 - CSV column by zero-based number: `file_path` and `column_number`.
 
+Each load column and inline `heat_transfer_rate_values_w` list must contain exactly 8,760 finite numeric values, one
+per hour of a 365-day year. Validation rejects inline values that a JSON reader turns into infinity or NaN, such as
+`1e400`.
+The header and empty lines do not count. For leap-year data, remove the 24 values for February 29.
+`--validate-only` checks the load CSVs used by the run, resolving relative paths from the input JSON's directory.
+A `file_path` beginning with `~/` is relative to the user's home directory in both the CLI and GUI.
+
 With `column_number`, a numeric value in the selected column of the first row is the first hourly load.
 A text label in that cell is skipped as a header. If the column label itself is numeric, select it by
 name (for example, `"column_name": "2025"`) to treat the first row as a header.
 
 Every form also requires `value_units: "W"`. A source may include either `heat_pump_id`, which references an entry in
 the top-level `heat_pumps` collection, or `heat_pump_cop` for fixed-COP conversion. Do not provide both.
+For district building loads, `--validate-only` checks that each supplied ID matches a heat pump name exactly.
+When `simulation_control.constant_cop` is false, every district load source needs a `heat_pump_id`. When it is true,
+each source needs either `heat_pump_cop` or `heat_pump_id`.
+Fixed COPs must be finite. Heating and signed combined load sources require a COP of at least 1, and above 1 with the
+`hybrid` load method, which recovers heating loads from ground heat extraction. Cooling-only sources accept any COP
+greater than zero. The `hybrid` method evaluates a `heat_pump_id` map once per building, at its COP evaluation
+temperature, so the map's heating heat transfer ratio must be between 0 and 1 there, and its cooling ratio above 1.
+For the district simulation, a map must give a heating ratio of at least 0 and below 1, and a cooling ratio above 1.
+Validation checks the constant-COP evaluation temperature or the entire fitted temperature interval for variable COP.
 
 A fixed-COP source may also include `design_pressure_drop_pa` and `pump_efficiency_fraction`, which must be given
 together. They play the same role as the heat pump map fields of the same names: the building-side pressure loss while
 that mode operates, and the efficiency of the building's local circulation pump. Without them, a fixed-COP building
 reports zero pressure loss and zero circulation-pump power.
 
-A building contains one of these load arrangements:
+Each building can supply `heating_load_source`, `cooling_load_source`, or both. To supply a signed combined load,
+use `total_load_source` alone. Combining it with either separate source is a validation error.
 
-- `heating_load_source` and `cooling_load_source`.
-- `heating_load_source` only.
-- `cooling_load_source` only.
-- `total_load_source` for a signed combined load.
+Standalone one-building sizing requires `heat_pump_cop` on each supplied load source. When heating and
+cooling occur in the same hour, sizing applies each mode's COP before combining ground heat extraction and rejection.
 
 Separate heating and cooling series must contain non-negative values. For a signed `total_load_source` or direct GHE
 `loads`, positive values represent heating or heat extraction and negative values represent cooling or heat rejection.
 District simulations split a signed building load into heating and cooling before hourly simulation or hybrid aggregation.
 The combined source's heat pump parameters, including any fixed-COP pump inputs, apply to both modes.
 
-Optional building temperature fields are `minimum_entering_fluid_temperature_c`,
-`maximum_entering_fluid_temperature_c`, `heating_cop_evaluation_temperature_c`, and
-`cooling_cop_evaluation_temperature_c`.
+Each building can set `minimum_entering_fluid_temperature_c`, `maximum_entering_fluid_temperature_c`, or both.
+District sizing uses the largest signed excess across the supplied limits. A negative value gives the margin to
+the nearest limit. A district that sizes any field requires at least one network building to set a limit; without
+one, sizing would select the smallest field. A district that only simulates fixed fields can omit both limits and
+reports zero excess. Parametric study offsets apply only to buildings that specify the corresponding limit. The heating and cooling COP evaluation temperatures
+are set separately with `heating_cop_evaluation_temperature_c` and `cooling_cop_evaluation_temperature_c`.
 
 ## Heat pump performance maps
 

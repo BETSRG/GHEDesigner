@@ -76,7 +76,7 @@
       "title": "Load file path",
       "type": "string",
       "format": "file-path",
-      "description": "Path to a load data file on the computer running GHEDesigner."
+      "description": "Path to a load data file on the computer running GHEDesigner. The selected CSV column must contain exactly 8760 hourly values for a 365-day year."
     },
     "active_borehole_length_m": {
       "title": "Borehole active length",
@@ -1131,8 +1131,8 @@
         }
       },
       "dependencies": {
-        "reference_mass_flow": ["reference_pressure_drop"],
-        "reference_pressure_drop": ["reference_mass_flow"]
+        "reference_mass_flow_rate_kg_per_s": ["reference_pressure_drop_pa"],
+        "reference_pressure_drop_pa": ["reference_mass_flow_rate_kg_per_s"]
       },
       "required": ["type"],
       "additionalProperties": false
@@ -1493,6 +1493,13 @@
           "total_load_source": {
             "title": "Combined building load",
             "$ref": "#/$defs/load_source"
+          }
+        },
+        "if": { "required": ["total_load_source"] },
+        "then": {
+          "propertyNames": {
+            "not": { "enum": ["heating_load_source", "cooling_load_source"] },
+            "description": "Use total_load_source alone, or remove it and supply separate heating or cooling loads."
           }
         },
         "anyOf": [
@@ -2398,6 +2405,7 @@
             "horizontal_segments",
             "horizontal_simulation_considered"
           ],
+          "not": { "required": ["sizing_years"] },
           "additionalProperties": true
         },
         {
@@ -2410,6 +2418,7 @@
             }
           },
           "required": ["sizing_years"],
+          "not": { "required": ["simulation_years"] },
           "additionalProperties": true
         }
       ],
@@ -2538,5 +2547,35 @@
     }
   },
   "required": ["fluid", "soil", "ground_heat_exchangers", "schema_version"],
+  "if": { "required": ["network"] },
+  "then": {
+    "required": ["simulation_control"],
+    "properties": {
+      "simulation_control": {
+        "title": "Simulation controls",
+        "required": ["simulation_years"]
+      }
+    }
+  },
+  "else": {
+    "if": {
+      "required": ["ground_heat_exchangers"],
+      "properties": {
+        "ground_heat_exchangers": {
+          "title": "Ground heat exchangers",
+          "not": { "additionalProperties": { "required": ["fixed_borefield"] } }
+        }
+      }
+    },
+    "then": {
+      "required": ["simulation_control"],
+      "properties": {
+        "simulation_control": {
+          "title": "Simulation controls",
+          "required": ["sizing_years"]
+        }
+      }
+    }
+  },
   "additionalProperties": false
 }

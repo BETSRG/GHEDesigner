@@ -5,10 +5,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from click.testing import CliRunner
 from pandas.testing import assert_frame_equal
 
-from ghedesigner.main import run
-from ghedesigner.utilities import eskilson_log_times
+from ghedesigner.constants import HOURS_IN_YEAR
+from ghedesigner.district_system import GHEHPSystem
+from ghedesigner.heat_pump_fixed_cop import HeatPumpFixedCOP
+from ghedesigner.main import run, run_manager_from_cli
+from ghedesigner.utilities import eskilson_log_times, get_building_loads, load_input_file
+from ghedesigner.validate import validate_input_data
 
 # results can be updated with the update_demo_results.py file in /scripts
 # entries may contain one expected result or a list of accepted results for
@@ -81,6 +86,20 @@ def get_test_input_files() -> list[Path]:
     return demo_file_list
 
 
+@pytest.mark.parametrize("contents", [b'{\n  "fluid": }', b"\xff"])
+def test_cli_reports_unreadable_json(tmp_path: Path, contents: bytes) -> None:
+    source = tmp_path / "broken.json"
+    source.write_bytes(contents)
+    for args in (["--validate-only", str(source)], [str(source), str(tmp_path / "out")]):
+        result = CliRunner().invoke(run_manager_from_cli, args)
+        assert result.exit_code == 1
+        assert result.output.count("Cannot read JSON input") == 1
+        assert str(source) in result.output
+        if contents.startswith(b"{"):
+            assert "line 2 column" in result.output
+    assert not (tmp_path / "out").exists()
+
+
 def test_pre_designed_ghe_does_not_require_loads(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     input_path = Path(__file__).parents[2] / "demos" / "pre_designed_manual.json"
 
@@ -90,6 +109,646 @@ def test_pre_designed_ghe_does_not_require_loads(tmp_path: Path, capsys: pytest.
     assert "Bad load specified" not in captured.out
     assert (tmp_path / "Gfunction.csv").is_file()
     assert (tmp_path / "SimulationSummary.json").is_file()
+
+
+def test_blank_standalone_field_id_is_diagnosed_before_output(tmp_path: Path) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / "pre_designed_manual.json")
+    data["ground_heat_exchangers"] = {" ": _first_ghe(data)}
+    source = tmp_path / "input.json"
+    source.write_text(dumps(data))
+    for args in (["--validate-only", str(source)], [str(source), str(tmp_path / "results")]):
+        result = CliRunner().invoke(run_manager_from_cli, args)
+        assert result.exit_code == 1
+        assert "non-whitespace" in result.output
+    assert not (tmp_path / "results").exists()
+
+
+@pytest.mark.parametrize("method", ["hybrid", "hourly", "load_aggregation_hourly"])
+def test_standalone_sizing_checks_requested_load_method(tmp_path: Path, method: str) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json")
+    data["simulation_control"]["load_method"] = method
+    source = tmp_path / "design.json"
+    source.write_text(dumps(data))
+    result = CliRunner().invoke(run_manager_from_cli, ["--validate-only", str(source)])
+    assert result.exit_code == (0 if method == "hybrid" else 1)
+    if method != "hybrid":
+        assert "Standalone sizing uses the hybrid load method" in result.output
+
+
+def test_cli_reports_standalone_sizing_failure(tmp_path: Path) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json")
+    _first_ghe(data)["design"].update(maximum_borehole_count=1, continue_if_design_unmet=False)
+    source = tmp_path / "limited.json"
+    source.write_text(dumps(data))
+    output = tmp_path / "results"
+    result = CliRunner().invoke(run_manager_from_cli, [str(source), str(output)])
+    assert result.exit_code == 1
+    assert "requires more or deeper boreholes" in result.output
+    assert "Error: Search failed" in result.output
+    assert isinstance(result.exception, SystemExit)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("demo_name", "ghe_name"),
+    [
+        ("find_design_rectangle_single_u_tube_bldg_loads.json", "ghe1"),
+        ("Network_Sizing_3GHE_6HP_BUPCRS.json", "ghe_2"),
+    ],
+)
+def test_rejects_conflicting_sizing_load_sources(tmp_path: Path, demo_name: str, ghe_name: str) -> None:
+    data = loads((Path(__file__).parents[2] / "demos" / demo_name).read_text())
+    assert not validate_input_data(data)
+    data["ground_heat_exchangers"][ghe_name]["loads"] = {
+        "file_path": "ground.csv",
+        "column_number": 0,
+        "value_units": "W",
+    }
+
+    (diagnostic,) = validate_input_data(data)
+    assert ghe_name in diagnostic.message
+    assert "building loads" in diagnostic.message
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+    output_directory = tmp_path / "results"
+    assert run(input_path, output_directory) == 1
+    assert not output_directory.exists()
+
+
+def test_district_sizing_requires_a_building_eft_limit(tmp_path: Path) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / "Network_Sizing_3GHE_6HP_RowWise.json")
+    for building in data["buildings"].values():
+        building.pop("minimum_entering_fluid_temperature_c")
+        building.pop("maximum_entering_fluid_temperature_c")
+
+    (diagnostic,) = validate_input_data(data)
+    assert "District sizing requires" in diagnostic.message
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+    output_directory = tmp_path / "results"
+    assert run(input_path, output_directory) == 1
+    assert not output_directory.exists()
+
+    # One limit on one building is enough, and fixed-field district simulations need none.
+    next(iter(data["buildings"].values()))["maximum_entering_fluid_temperature_c"] = 35.0
+    assert not validate_input_data(data)
+    simulation = load_input_file(demos / "simulate_1_pipe_3_ghe_6_bldg_district_HOURLY.json")
+    assert not validate_input_data(simulation)
+
+
+def _district_without_buildings() -> dict:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / "simulate_1_pipe_1_ghe_1_hx_1_bldg_district.json")
+    del data["buildings"]
+    network = data["network"]
+    network["stations"] = [{"component_id": "ghe1"}, {"component_id": "hx1"}]
+    segment = network["segments"][0]
+    network["segments"] = [
+        {**segment, "id": "ghe_to_hx", "from_component_id": "ghe1", "to_component_id": "hx1"},
+        {**segment, "id": "hx_to_ghe", "from_component_id": "hx1", "to_component_id": "ghe1"},
+    ]
+    network["component_pumps"] = {}
+    del network["pumps"]["network_pump_building1"]
+    return data
+
+
+def test_district_without_buildings_cannot_size_fields() -> None:
+    data = _district_without_buildings()
+    demos = Path(__file__).parents[2] / "demos"
+    sizing = load_input_file(demos / "find_design_near_square_single_u_tube.json")["ground_heat_exchangers"]["ghe1"]
+    field = data["ground_heat_exchangers"]["ghe1"]
+    del field["fixed_borefield"]
+    field.update(design=sizing["design"], borefield_layout_constraints=sizing["borefield_layout_constraints"])
+    data["simulation_control"]["search_method"] = "nelder_mead"
+
+    (diagnostic,) = validate_input_data(data)
+    assert "District sizing requires" in diagnostic.message
+    field["loads"] = sizing["loads"]
+    (diagnostic,) = validate_input_data(data)
+    assert "district sizing uses building loads" in diagnostic.message
+
+
+def test_parametric_study_requires_a_network(tmp_path: Path) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / "find_design_near_square_single_u_tube.json")
+    study = load_input_file(demos / "Network_Sizing_Study_3GHE_6HP_BUPCRS_Enumerated.json")["parametric_study"]
+    data["parametric_study"] = {
+        "study_type": "enumerate",
+        "ground_heat_exchanger_ids_to_modify": ["ghe1"],
+        "grout_thermal_conductivities_w_per_m_k": study["grout_thermal_conductivities_w_per_m_k"],
+    }
+
+    (diagnostic,) = validate_input_data(data)
+    assert "requires a district network" in diagnostic.message
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+    output_directory = tmp_path / "results"
+    assert run(input_path, output_directory) == 1
+    assert not output_directory.exists()
+
+
+def test_simulation_only_search_rejects_unsized_district_fields(tmp_path: Path) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / "Network_Sizing_3GHE_6HP_RowWise.json")
+    data["simulation_control"]["search_method"] = "simulation_only"
+
+    (diagnostic,) = validate_input_data(data)
+    assert "'simulation_only' cannot size ghe_1, ghe_2, ghe_3" in diagnostic.message
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+    output_directory = tmp_path / "results"
+    assert run(input_path, output_directory) == 1
+    assert not output_directory.exists()
+
+
+# Python reads the floats as nonfinite and keeps the integer exact, but no calculation can use either.
+@pytest.mark.parametrize("literal", ["1e400", "-1e400", "NaN", "Infinity", "9" * 400])
+@pytest.mark.parametrize("component", ["ground_heat_exchangers", "buildings"])
+def test_inline_loads_must_be_finite(tmp_path: Path, literal: str, component: str) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    demo = (
+        "find_design_near_square_single_u_tube.json"
+        if component == "ground_heat_exchangers"
+        else ("find_design_rectangle_single_u_tube_bldg_loads.json")
+    )
+    data = load_input_file(demos / demo)
+    if component == "ground_heat_exchangers":
+        source, pointer = data["ground_heat_exchangers"]["ghe1"]["loads"], "/ground_heat_exchangers/ghe1/loads"
+    else:
+        source = data["buildings"]["building1"]["total_load_source"]
+        for key in ("file_path", "column_number"):
+            source.pop(key)
+        source["heat_transfer_rate_values_w"] = [1000.0] * HOURS_IN_YEAR
+        pointer = "/buildings/building1/total_load_source"
+    source["heat_transfer_rate_values_w"][5] = 987654.321
+    text = dumps(data).replace("987654.321", literal)
+    input_path = tmp_path / "input.json"
+    input_path.write_text(text)
+
+    # The load source's variants report the same value again, after it.
+    diagnostic = validate_input_data(loads(text))[0]
+    assert diagnostic.pointer == f"{pointer}/heat_transfer_rate_values_w/5"
+    assert diagnostic.message.endswith("is not of type 'number'")
+    assert "Use a finite number within the range of a double-precision float." in diagnostic.suggestions
+    output_directory = tmp_path / "results"
+    assert run(input_path, output_directory) == 1
+    assert not output_directory.exists()
+
+
+def _swap(mapping: dict, first: str, second: str) -> None:
+    mapping[first], mapping[second] = mapping[second], mapping[first]
+
+
+def _first_ghe(data: dict) -> dict:
+    return next(iter(data["ground_heat_exchangers"].values()))
+
+
+def _fixed_rectangle(data: dict) -> dict:
+    return next(
+        ghe["fixed_borefield"]
+        for ghe in data["ground_heat_exchangers"].values()
+        if ghe.get("fixed_borefield", {}).get("arrangement") == "rectangle"
+    )
+
+
+def test_validation_accepts_the_largest_64_bit_integer() -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json")
+    data["ground_heat_exchangers"]["ghe1"]["design"]["maximum_borehole_count"] = 2**63 - 1
+
+    assert validate_input_data(data) == []
+
+
+def test_validate_only_reports_an_integer_too_long_to_read(tmp_path: Path) -> None:
+    text = (Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json").read_text()
+    key = '"heat_transfer_rate_values_w": ['
+    start = text.index(key) + len(key)
+    input_path = tmp_path / "input.json"
+    input_path.write_text(text[:start] + "9" * 5000 + ", " + text[start:])
+
+    result = CliRunner().invoke(run_manager_from_cli, ["--validate-only", str(input_path)])
+
+    assert result.exit_code == 1
+    assert f"Cannot read JSON input '{input_path}': Exceeds the limit" in result.output
+
+
+@pytest.mark.parametrize("value", [2, 2.0])
+def test_validation_requires_whole_study_sample_counts(value: float) -> None:
+    data = load_input_file(
+        Path(__file__).parents[2] / "demos" / "Network_Sizing_Study_3GHE_6HP_BUPCRS_Combinatorial.json"
+    )
+    data["parametric_study"]["grout_thermal_conductivities_w_per_m_k"]["values"] = [1, 2.8, value]
+
+    diagnostics = validate_input_data(data)
+
+    if isinstance(value, int):
+        assert diagnostics == []
+    else:
+        (diagnostic,) = diagnostics
+        assert diagnostic.pointer == "/parametric_study/grout_thermal_conductivities_w_per_m_k"
+        assert any("2.0 is not of type 'integer'" in suggestion for suggestion in diagnostic.suggestions)
+
+
+@pytest.mark.parametrize("value", [0, 0.0])
+def test_validate_only_requires_whole_column_numbers(tmp_path: Path, value: float) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+    source = data["buildings"]["building1"]["heating_load_source"]
+    source.pop("column_name")
+    source["column_number"] = value
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+
+    result = CliRunner().invoke(run_manager_from_cli, ["--validate-only", str(input_path)])
+
+    if isinstance(value, int):
+        assert result.exit_code == 0, result.output
+    else:
+        assert result.exit_code == 1
+        assert "0.0 is not of type 'integer'" in result.output
+        assert "Write whole numbers without a decimal point, such as 2 rather than 2.0." in result.output
+
+
+@pytest.mark.parametrize(
+    ("constant_cop", "remove", "message"),
+    [
+        (False, (), "requires heat_pump_id in heating_load_source because simulation_control.constant_cop is false"),
+        (True, ("heat_pump_cop",), "requires heat_pump_cop or heat_pump_id in heating_load_source"),
+    ],
+    ids=["map-required", "cop-or-map-required"],
+)
+def test_district_load_sources_require_a_usable_heat_pump(
+    tmp_path: Path, constant_cop: bool, remove: tuple[str, ...], message: str
+) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / "simulate_1_pipe_3_ghe_6_bldg_district_HOURLY.json")
+    assert data["simulation_control"]["constant_cop"]
+    data["simulation_control"]["constant_cop"] = constant_cop
+    name, building = next(iter(data["buildings"].items()))
+    for key in remove:
+        del building["heating_load_source"][key]
+
+    (diagnostic,) = validate_input_data(data)
+    assert f"Building '{name}' {message}" in diagnostic.message
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+    output_directory = tmp_path / "results"
+    assert run(input_path, output_directory) == 1
+    assert not output_directory.exists()
+
+
+@pytest.mark.parametrize("modes", [("heating",), ("cooling",), ("heating", "cooling")])
+def test_rejects_mixed_building_load_sources(tmp_path: Path, modes: tuple[str, ...]) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "find_design_rectangle_single_u_tube_bldg_loads.json"
+    data = loads(demo.read_text())
+    building = data["buildings"]["building1"]
+    for mode in modes:
+        building[f"{mode}_load_source"] = building["total_load_source"]
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+
+    diagnostics = validate_input_data(data)
+    assert {d.pointer for d in diagnostics} == {"/buildings/building1"}
+    result = CliRunner().invoke(run_manager_from_cli, ["--validate-only", str(input_path)])
+    assert result.exit_code == 1
+    assert "Use total_load_source alone" in result.output
+    for mode in modes:
+        assert f"{mode}_load_source" in result.output
+    output_directory = tmp_path / "results"
+    assert run(input_path, output_directory) == 1
+    assert not output_directory.exists()
+
+    for read_loads in (HeatPumpFixedCOP, get_building_loads):
+        with pytest.raises(ValueError, match=rf"building1.*total_load_source.*{modes[0]}_load_source"):
+            read_loads("building1", building)
+
+    del building["total_load_source"]
+    assert not validate_input_data(data)
+
+
+def test_district_rejects_mixed_building_load_sources() -> None:
+    demo = Path(__file__).parents[2] / "demos" / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+    data = loads(demo.read_text())
+    building = data["buildings"]["building1"]
+    building["total_load_source"] = building["heating_load_source"]
+
+    with pytest.raises(ValueError, match=r"building1.*total_load_source.*heating_load_source"):
+        GHEHPSystem(demo, initialization_dict=data)
+
+
+@pytest.mark.parametrize("mode", ["heating", "cooling"])
+@pytest.mark.parametrize("external", [False, True], ids=["inline", "csv"])
+def test_validate_only_rejects_negative_separate_loads(tmp_path: Path, mode: str, external: bool) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "find_design_rectangle_single_u_tube_bldg_loads.json"
+    data = load_input_file(demo)
+    values = [0, -2] + [0] * (HOURS_IN_YEAR - 2)
+    source: dict = {"heat_pump_cop": 3, "value_units": "W"}
+    if external:
+        (tmp_path / "load.csv").write_text("\n".join(map(str, values)))
+        source.update(file_path="load.csv", column_number=0)
+    else:
+        source["heat_transfer_rate_values_w"] = values
+    data["buildings"]["building1"] = {f"{mode}_load_source": source}
+    path = tmp_path / "model.json"
+    path.write_text(dumps(data))
+    result = CliRunner().invoke(run_manager_from_cli, ["--validate-only", str(path)])
+    assert result.exit_code == 1
+    assert f"{mode.capitalize()} loads for building 'building1' must be non-negative" in result.output
+    assert "position 2" in result.output
+
+
+@pytest.mark.parametrize("collection", ["buildings", "ground_heat_exchangers"])
+def test_validate_only_rejects_unsupported_standalone_building_layout(tmp_path: Path, collection: str) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "find_design_rectangle_single_u_tube_bldg_loads.json"
+    data = load_input_file(demo)
+    data[collection]["second"] = next(iter(data[collection].values()))
+    source = tmp_path / "input.json"
+    source.write_text(dumps(data))
+    for args in (["--validate-only", str(source)], [str(source), str(tmp_path / "out")]):
+        result = CliRunner().invoke(run_manager_from_cli, args)
+        assert result.exit_code == 1
+        assert "exactly one building and one ground heat exchanger" in result.output
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    ("demo", "sizing_inputs"),
+    [
+        ("find_design_rectangle_single_u_tube", ["borefield_layout_constraints", "design"]),
+        ("find_design_rectangle_single_u_tube", ["design"]),
+        ("Network_Sizing_3GHE_6HP_RowWise", ["borefield_layout_constraints", "design"]),
+    ],
+)
+def test_ground_heat_exchanger_is_either_fixed_or_sized(tmp_path: Path, demo: str, sizing_inputs: list[str]) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / f"{demo}.json")
+    name, ghe = next(iter(data["ground_heat_exchangers"].items()))
+    for key in ("borefield_layout_constraints", "design"):
+        if key not in sizing_inputs:
+            del ghe[key]
+    ghe["fixed_borefield"] = load_input_file(demos / "pre_designed_rectangle.json")["ground_heat_exchangers"]["ghe1"][
+        "fixed_borefield"
+    ]
+    for building in data.get("buildings", {}).values():
+        for source in building.values():
+            if isinstance(source, dict) and "file_path" in source:
+                source["file_path"] = str(demos / source["file_path"])
+    source = tmp_path / "input.json"
+    source.write_text(dumps(data))
+    for args in (["--validate-only", str(source)], [str(source), str(tmp_path / "out")]):
+        result = CliRunner().invoke(run_manager_from_cli, args)
+        assert result.exit_code == 1
+        assert f"GHE '{name}' defines fixed_borefield and {' and '.join(sizing_inputs)}." in result.output
+    assert not (tmp_path / "out").exists()
+
+
+RECTANGLE_LAYOUT = {
+    "method": "rectangle",
+    "length_m": 100,
+    "width_m": 100,
+    "minimum_borehole_spacing_m": 3,
+    "maximum_borehole_spacing_m": 10,
+}
+
+
+@pytest.mark.parametrize(
+    ("demo", "search_method", "changes", "message"),
+    [
+        (
+            "RowWise",
+            "global_bupcrs",
+            {},
+            "'global_bupcrs' can size only bi_rectangle_constrained layouts, but ghe_1 uses rowwise, ghe_2 uses",
+        ),
+        ("RowWise", "global_bupcrs_br", {}, "'global_bupcrs_br' can size only bi_rectangle_constrained layouts"),
+        ("RowWise", "nelder_mead", {}, "'nelder_mead' can size only near_square or bi_rectangle_constrained layouts"),
+        ("BUPCRS", "global_rowwise", {}, "'global_rowwise' can size only rowwise layouts, but ghe_1 uses bi_rect"),
+        ("BUPCRS", "global_bupcrs", {"ghe_2": RECTANGLE_LAYOUT}, "layouts, but ghe_2 uses rectangle. Choose"),
+        ("BUPCRS", "nelder_mead", {"ghe_2": RECTANGLE_LAYOUT}, "layouts, but ghe_2 uses rectangle. Choose"),
+        (
+            "RowWise",
+            "global_rowwise",
+            {"ghe_2": {"minimum_borehole_spacing_m": 10.0}, "ghe_3": {"maximum_borehole_spacing_m": 6.0}},
+            "spacing ranges do not overlap: the largest minimum is 10.0 m and the smallest maximum is 6.0 m.",
+        ),
+    ],
+)
+def test_district_search_method_must_size_every_layout(demo, search_method, changes, message) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"Network_Sizing_3GHE_6HP_{demo}.json")
+    data["simulation_control"]["search_method"] = search_method
+    for name, change in changes.items():
+        layout = data["ground_heat_exchangers"][name]["borefield_layout_constraints"]
+        if "method" in change:
+            layout.clear()
+        layout.update(change)
+
+    (diagnostic,) = validate_input_data(data)
+    assert message in diagnostic.message
+
+
+@pytest.mark.parametrize(
+    ("demo", "search_method"),
+    [
+        ("RowWise", "global_rowwise"),
+        ("BUPCRS", "global_bupcrs"),
+        ("BUPCRS", "global_bupcrs_br"),
+        ("BUPCRS", "nelder_mead"),
+    ],
+)
+def test_district_search_method_accepts_matching_layouts(demo: str, search_method: str) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"Network_Sizing_3GHE_6HP_{demo}.json")
+    data["simulation_control"]["search_method"] = search_method
+    assert validate_input_data(data) == []
+
+
+@pytest.mark.parametrize("load_method", ["hourly", "hybrid"])
+def test_validate_only_requires_a_network_ground_heat_exchanger(tmp_path: Path, load_method: str) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "simulate_1_pipe_1_ghe_1_sink_hx_1_bldg_district.json"
+    data = load_input_file(demo)
+    data["simulation_control"]["load_method"] = load_method
+    # A source/sink heat exchanger alone cannot set the loop temperatures.
+    network = data["network"]
+    del data["ground_heat_exchangers"]["ghe1"]
+    network["stations"] = [station for station in network["stations"] if station["component_id"] != "ghe1"]
+    network["segments"] = [{**network["segments"][0], "to_component_id": "sink_hx"}, network["segments"][2]]
+    source = tmp_path / "input.json"
+    source.write_text(dumps(data))
+    for args in (["--validate-only", str(source)], [str(source), str(tmp_path / "out")]):
+        result = CliRunner().invoke(run_manager_from_cli, args)
+        assert result.exit_code == 1
+        assert "A network requires at least one ground heat exchanger station." in result.output
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    ("demo", "controls", "missing"),
+    [
+        ("find_design_bi_rectangle_constrained_single_u_tube_loads_path", None, "simulation_control"),
+        ("find_design_bi_rectangle_constrained_single_u_tube_loads_path", {}, "sizing_years"),
+        ("simulate_1_pipe_1_ghe_1_bldg_district", None, "simulation_control"),
+        ("simulate_1_pipe_1_ghe_1_bldg_district", {}, "simulation_years"),
+        ("simulate_1_pipe_1_ghe_1_bldg_district", {"sizing_years": 1}, "simulation_years"),
+    ],
+)
+def test_validate_only_requires_workflow_duration(
+    tmp_path: Path, demo: str, controls: dict | None, missing: str
+) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{demo}.json")
+    if controls is None:
+        del data["simulation_control"]
+    else:
+        data["simulation_control"] = controls
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+
+    diagnostic = validate_input_data(data)[0]
+    assert diagnostic.message == f"'{missing}' is a required property"
+    assert diagnostic.pointer == ("/" if controls is None else "/simulation_control")
+    result = CliRunner().invoke(run_manager_from_cli, ["--validate-only", str(input_path)])
+    assert result.exit_code == 1
+    assert diagnostic.message in result.output
+
+
+def test_sizing_years_cannot_bypass_required_district_controls() -> None:
+    demo = Path(__file__).parents[2] / "demos" / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+    data = load_input_file(demo)
+    del data["simulation_control"]["load_method"]
+    data["simulation_control"]["sizing_years"] = 1
+
+    (diagnostic,) = validate_input_data(data)
+    assert diagnostic.pointer == "/simulation_control"
+
+
+@pytest.mark.parametrize(
+    ("sources", "invalid_mode"),
+    [
+        ({"total": {}}, "total"),
+        ({"cooling": {"heat_pump_id": "hp1"}}, "cooling"),
+        ({"heating": {"heat_pump_cop": 0}}, "heating"),
+        ({"heating": {"heat_pump_cop": 0.99}}, "heating"),
+        ({"total": {"heat_pump_cop": 0.5}}, "total"),
+        ({"heating": {"heat_pump_cop": 3}, "cooling": {"heat_pump_cop": -1}}, "cooling"),
+    ],
+    ids=["missing", "map-only", "zero", "subunit-heating", "subunit-combined", "negative-second-mode"],
+)
+def test_validate_only_requires_standalone_building_cops(tmp_path: Path, sources: dict, invalid_mode: str) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "find_design_rectangle_single_u_tube_bldg_loads.json"
+    data = loads(demo.read_text())
+    csv_source = {"file_path": "loads.csv", "column_number": 0, "value_units": "W"}
+    (tmp_path / "loads.csv").write_text("0\n" * HOURS_IN_YEAR)
+    building = {f"{mode}_load_source": {**csv_source, **fields} for mode, fields in sources.items()}
+    data["buildings"]["building1"] = building
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+
+    runner = CliRunner()
+    result = runner.invoke(run_manager_from_cli, ["--validate-only", str(input_path)])
+    source_key = f"{invalid_mode}_load_source"
+    assert result.exit_code == 1
+    assert "building1" in result.output
+    assert source_key in result.output
+    assert "heat_pump_cop" in result.output
+    with pytest.raises(ValueError, match=source_key):
+        HeatPumpFixedCOP("building1", building)
+
+    building[source_key] = {**csv_source, "heat_pump_cop": 0.5 if invalid_mode == "cooling" else 1}
+    input_path.write_text(dumps(data))
+    assert runner.invoke(run_manager_from_cli, ["--validate-only", str(input_path)]).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("demo", "building_name", "source_key", "field", "invalid"),
+    [
+        ("simulate_1_pipe_1_ghe_1_bldg_district", "building1", "total_load_source", "heat_pump_id", "missing"),
+        ("Network_Sizing_3GHE_6HP_BUPCRS", "bldg_1_zone_2", "heating_load_source", "heat_pump_id", "HP4"),
+        (
+            "simulate_2_pipe_3_ghe_6_bldg_district_HOURLY",
+            "building1_htg_clg",
+            "cooling_load_source",
+            "heat_pump_cop",
+            0,
+        ),
+        ("simulate_2_pipe_3_ghe_6_bldg_district_HOURLY", "building1_dhw", "heating_load_source", "heat_pump_cop", -1),
+        ("simulate_2_pipe_3_ghe_6_bldg_district_HOURLY", "building1_dhw", "heating_load_source", "heat_pump_cop", 0.99),
+        ("simulate_1_pipe_1_ghe_1_bldg_district", "building1", "total_load_source", "heat_pump_cop", 0.5),
+    ],
+)
+def test_validate_only_checks_district_heat_pumps(
+    tmp_path: Path, demo: str, building_name: str, source_key: str, field: str, invalid: str | float
+) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{demo}.json")
+    building = data["buildings"][building_name]
+    if source_key == "total_load_source":
+        building.clear()
+        building[source_key] = {"heat_transfer_rate_values_w": [0] * HOURS_IN_YEAR, "value_units": "W"}
+    source = building[source_key]
+    heat_pumps = data["heat_pumps"]
+    if source_key == "total_load_source" or field == "heat_pump_cop":
+        del data["heat_pumps"]
+    if field == "heat_pump_cop":
+        # District buildings use fixed COPs only under constant_cop.
+        data["simulation_control"]["constant_cop"] = True
+    source[field] = invalid
+    input_path = tmp_path / "district.json"
+    input_path.write_text(dumps(data))
+
+    (diagnostic,) = validate_input_data(data)
+    runner = CliRunner()
+    output = tmp_path / "results"
+    for args in (["--validate-only", str(input_path)], [str(input_path), str(output)]):
+        result = runner.invoke(run_manager_from_cli, args)
+        assert result.exit_code == 1
+        assert diagnostic.message in result.output
+        assert all(str(detail) in diagnostic.message for detail in (building_name, source_key, field, invalid))
+        assert "Traceback" not in result.output
+    assert not output.exists()
+
+    if field == "heat_pump_id":
+        data["heat_pumps"] = heat_pumps
+        source[field] = next(iter(heat_pumps))
+    else:
+        source[field] = 0.5 if source_key == "cooling_load_source" else 1
+    input_path.write_text(dumps(data))
+    assert runner.invoke(run_manager_from_cli, ["--validate-only", str(input_path)]).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("demo_name", "component_type", "source_key", "count"),
+    [
+        ("find_design_near_square_single_u_tube", "ground_heat_exchangers", "loads", 8000),
+        ("find_design_rectangle_single_u_tube_bldg_loads", "buildings", "total_load_source", 8784),
+        ("simulate_1_pipe_1_ghe_1_bldg_district", "buildings", "heating_load_source", 8759),
+        ("simulate_1_pipe_1_ghe_1_bldg_district", "buildings", "cooling_load_source", 8761),
+    ],
+)
+def test_cli_rejects_wrong_load_csv_length(
+    tmp_path: Path, demo_name: str, component_type: str, source_key: str, count: int
+) -> None:
+    demo = Path(__file__).parents[2] / "demos" / f"{demo_name}.json"
+    data = load_input_file(demo)
+    name, component = next(iter(data[component_type].items()))
+    source = component[source_key]
+    for key in ("heat_transfer_rate_values_w", "column_name", "column_number"):
+        source.pop(key, None)
+    source.update(file_path="hourly.csv", column_name="Power")
+    csv_path = tmp_path / "hourly.csv"
+    csv_path.write_text("Power\n" + "1\n" * count)
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+    runner = CliRunner()
+    output = tmp_path / "results"
+    for args in (["--validate-only", str(input_path)], [str(input_path), str(output)]):
+        result = runner.invoke(run_manager_from_cli, args)
+        assert result.exit_code == 1
+        assert "exactly 8760 hourly values" in result.output
+        assert f"found {count}" in result.output
+        assert "hourly.csv" in result.output
+        assert name in result.output
+        assert "Traceback" not in result.output
+    assert not output.exists()
+
+    csv_path.write_text("Power\n" + "1\n" * HOURS_IN_YEAR)
+    assert runner.invoke(run_manager_from_cli, ["--validate-only", str(input_path)]).exit_code == 0
 
 
 @pytest.mark.parametrize(

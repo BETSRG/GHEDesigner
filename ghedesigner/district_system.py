@@ -53,6 +53,7 @@ from ghedesigner.network import (
 )
 from ghedesigner.output import columns as csv_columns
 from ghedesigner.utilities import HPmodel, get_building_loads, get_combined_load_source, load_input_file
+from ghedesigner.validate import validate_sizing_load_sources
 
 
 class DynamicAggregator:
@@ -1765,6 +1766,7 @@ class GHEHPSystem:
         self.loop_config = CentralLoopType.NETWORK
         self.network_graph: NetworkGraph = compile_network(network_data, component_type_map(json_data), json_data)
         sim_controls = json_data["simulation_control"]
+        validate_sizing_load_sources(json_data)
         self.sim_years = sim_controls["simulation_years"]
         self.search_method = sim_controls["search_method"]
         self.constant_cop = sim_controls["constant_cop"]

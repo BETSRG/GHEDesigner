@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from math import log10, pi
+from math import isclose, log10, pi
 from typing import Any
 
 import numpy as np
@@ -612,6 +612,8 @@ def validate_network_data(data: dict[str, Any]) -> None:
     }
 
     def register_id(item_id: str, collection_name: str) -> None:
+        if not item_id.strip():
+            raise ValueError(f"IDs in {collection_name} must contain a non-whitespace character.")
         if item_id.startswith("__"):
             raise ValueError(f"ID '{item_id}' uses the reserved canonical-network prefix '__'.")
         if item_id in id_locations:
@@ -671,7 +673,118 @@ def validate_network_data(data: dict[str, Any]) -> None:
             "Each component must be placed on exactly one branch; duplicate placements: " + ", ".join(duplicated) + "."
         )
 
-    horizontal_ids = set(data.get("horizontal_piping", {}))
+    if data.get("simulation_control", {}).get("horizontal_simulation_considered"):
+        horizontal_thermal_connections(graph, data.get("horizontal_piping", {}))
+
+
+def horizontal_thermal_connections(
+    graph: NetworkGraph, models: dict[str, Any]
+) -> tuple[dict[str, NetworkBranch], dict[str, str]]:
+    """Resolve the active thermal models to branches and reciprocal coupled partners."""
+    branches: dict[str, NetworkBranch] = {}
     for branch in graph.branches.values():
-        if branch.thermal_model_id is not None and branch.thermal_model_id not in horizontal_ids:
-            raise ValueError(f"Branch '{branch.id}' references unknown thermal model '{branch.thermal_model_id}'.")
+        model_id = branch.thermal_model_id
+        if model_id is None:
+            continue
+        if model_id in branches:
+            raise ValueError(f"Horizontal model '{model_id}' is assigned to more than one branch.")
+        pipe = models[model_id]["pipe"]
+        if pipe["inner_diameter_m"] >= pipe["outer_diameter_m"]:
+            raise ValueError(f"Horizontal model '{model_id}' requires inner_diameter_m below outer_diameter_m.")
+        branches[model_id] = branch
+
+    coupled_ids = {name for name in branches if "coupled_to_id" in models[name]}
+    partners: dict[str, str] = {}
+    for name in branches:
+        if name not in coupled_ids:
+            continue
+        model = models[name]
+        spacing = model.get("spacing_m")
+        if isinstance(spacing, bool) or not isinstance(spacing, (int, float)) or not spacing > 0:
+            raise ValueError(f"Coupled pipe '{name}' spacing must be a positive number.")
+        partner = model["coupled_to_id"]
+        if partner not in coupled_ids:
+            # Older inputs can refer to a partner using a different capitalization.
+            matches = [other for other in coupled_ids if other.upper() == partner.upper()]
+            if len(matches) != 1:
+                raise ValueError(
+                    f"Coupled pipe '{name}' needs an unambiguous active coupled_to_id; received '{partner}'."
+                )
+            partner = matches[0]
+        if partner == name:
+            raise ValueError(f"Coupled pipe '{name}' cannot be coupled to itself.")
+        partners[name] = partner
+
+    for name, partner in partners.items():
+        if partners[partner] != name:
+            raise ValueError(f"Coupled pipes '{name}' and '{partner}' must reference each other.")
+        model, other = models[name], models[partner]
+        mismatches = [key for key in ("trench_depth_m", "spacing_m") if not isclose(model[key], other[key])]
+        if not isclose(branches[name].length, branches[partner].length):
+            mismatches.append("network segment length_m")
+        mismatches.extend(key for key in ("counter_flow", "pipe") if model[key] != other[key])
+        if mismatches:
+            raise ValueError(
+                f"Coupled pipes '{name}' and '{partner}' must have matching properties: {', '.join(mismatches)}."
+            )
+    return branches, partners
+
+
+def apply_topology_update(network: dict[str, Any], topology_updates: list[list[str]]) -> None:
+    """Reorder a network's stations and segments in place.
+
+    Each update pair names a station to move and the station that should precede it. An empty predecessor moves the
+    station to the start of the loop.
+    """
+    if not topology_updates:
+        return
+    original_order = [station["component_id"] for station in network["stations"]]
+    moved_components = [component_key for component_key, _ in topology_updates]
+    if len(moved_components) != len(set(moved_components)):
+        raise ValueError("Each component can only be moved once in an updated topology.")
+
+    for component_key, component_previous_element in topology_updates:
+        if component_key not in original_order:
+            raise ValueError(f"Unknown topology component to move: {component_key}")
+        if component_previous_element and component_previous_element not in original_order:
+            raise ValueError(f"Unknown preceding topology component: {component_previous_element}")
+        if component_key == component_previous_element:
+            raise ValueError(f"A topology component cannot be moved after itself: {component_key}")
+
+    children: dict[str, list[str]] = {}
+    for component_key, component_previous_element in topology_updates:
+        children.setdefault(component_previous_element, []).append(component_key)
+
+    moved_component_set = set(moved_components)
+    updated_order = []
+    emitted: set[str] = set()
+    active_path: set[str] = set()
+
+    def emit_component(component_name: str):
+        if component_name in active_path:
+            raise ValueError("A cycle was found in the updated topology.")
+        if component_name in emitted:
+            return
+        active_path.add(component_name)
+        updated_order.append(component_name)
+        emitted.add(component_name)
+        for child_name in children.get(component_name, []):
+            emit_component(child_name)
+        active_path.remove(component_name)
+
+    for component_name in children.get("", []):
+        emit_component(component_name)
+    for component_name in original_order:
+        if component_name not in moved_component_set:
+            emit_component(component_name)
+
+    if len(emitted) != len(original_order):
+        raise ValueError("The updated topology contains a cycle or an unreachable component.")
+
+    network["stations"] = [{"component_id": component_name} for component_name in updated_order]
+    segment_count = len(updated_order) if network["type"] == "one_pipe" else len(updated_order) - 1
+    if len(network["segments"]) != segment_count:
+        raise ValueError("Updated topology requires one ordered network segment between each pair of stations.")
+    for index, segment in enumerate(network["segments"]):
+        segment["from_component_id"] = updated_order[index]
+        segment["to_component_id"] = updated_order[(index + 1) % len(updated_order)]

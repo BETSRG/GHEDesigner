@@ -508,6 +508,11 @@ def bounded_quadratic_slope(temperature, quadratic, linear, minimum_temperature,
     return float(bounded_slope) if np.isscalar(temperature) else bounded_slope
 
 
+def constant_cop_temperature(ugt: float, offset: float, beta: float = 0.1) -> float:
+    """Return the default map evaluation temperature used by the constant-COP district simulation."""
+    return (1 - beta) * (ugt + offset) + beta * ugt
+
+
 class HPmodel:
     def __init__(self, hp_id: str, hp_data: dict, ugt):
         self.name = hp_id
