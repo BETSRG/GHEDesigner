@@ -6,15 +6,15 @@
     "skip_checks": true
   },
   "Network_Sizing_3GHE_6HP_BUPCRS": {
-    "active_borehole_length": 31974.6094,
+    "active_borehole_length": 32007.8125,
     "number_of_boreholes": 340
   },
   "Network_Sizing_3GHE_6HP_RowWise": {
-    "active_borehole_length": 29612.9883,
+    "active_borehole_length": 29641.9922,
     "number_of_boreholes": 297
   },
   "Network_Sizing_4GHE_10HP_BUPCRS": {
-    "active_borehole_length": 55714.0869,
+    "active_borehole_length": 55770.9961,
     "number_of_boreholes": 333
   },
   "Network_Sizing_4GHE_10HP_RowWise": {

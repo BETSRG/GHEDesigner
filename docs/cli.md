@@ -22,6 +22,29 @@ Run a design or simulation:
 ghedesigner demos/find_design_rectangle_single_u_tube.json ./tmp
 ```
 
+A single standalone GHE writes its files directly to the output directory. For multiple standalone GHEs, each field
+gets a subdirectory numbered in input order. For example, fields named `North Loop` and `South` write to
+`1-North_Loop/` and `2-South/`. Each subdirectory contains that field's `SimulationSummary.json`, `Gfunction.csv`,
+and any sizing outputs.
+
+For a single fixed borefield without a network, the CLI writes `Gfunction.csv` and `SimulationSummary.json` directly
+to the output directory. Adding one building to that input produces the same files without reading its load series.
+
+An input with a `network` always runs as a district and writes `<input name>.csv`, even when its stations contain no
+buildings. For example, a network of fixed fields and source/sink heat exchangers is simulated hourly. The `hybrid`
+load method needs at least one network building, whose loads set its time steps. Sizing a district field still
+requires buildings with entering fluid temperature limits.
+
+In a district sizing run, `Search_Summary.csv` records each BUPCRS layout descriptor or rowwise target spacing
+(such as `8.367m`) under `Search: Borefield Layout Selection [-]`. During the layout search,
+`Search: Objective Function Value [C]` reports excess temperature. Subsequent borehole-height sizing iterations
+report their excess temperature in `Search: Excess Temperature [C]` and record zero in the objective column. The last
+row is the selected design, with the excess temperature of its detailed simulation.
+
+Each entry in the district sizing coordinates JSON records the iteration label in `name` and the coordinates
+under each field ID. When a field itself is named `name`, its coordinates keep that key and the iteration
+label is stored in `__iteration_name`.
+
 Validate an input file without creating outputs:
 
 ```bash

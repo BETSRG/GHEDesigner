@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import time
+import warnings
 from abc import ABC, abstractmethod
 from importlib import resources
 from itertools import product
@@ -50,9 +51,16 @@ from ghedesigner.network import (
     NetworkType,
     compile_network,
     component_type_map,
+    horizontal_thermal_connections,
 )
 from ghedesigner.output import columns as csv_columns
-from ghedesigner.utilities import HPmodel, get_building_loads, get_combined_load_source, load_input_file
+from ghedesigner.utilities import (
+    HPmodel,
+    constant_cop_temperature,
+    get_building_loads,
+    get_combined_load_source,
+    load_input_file,
+)
 from ghedesigner.validate import validate_sizing_load_sources
 
 
@@ -861,7 +869,7 @@ class GHX(BaseSimComp):
         load_method: str = "hourly",
     ):
         super().__init__()
-        self.name = ghe_id
+        self.name: str = ghe_id
         self.ID = ghe_id
         self.comp_type = SimCompType.GROUND_HEAT_EXCHANGER
         self.height = None
@@ -885,6 +893,8 @@ class GHX(BaseSimComp):
             soil_inputs=soil_data,
         )
         self.ghe_manager.ghe_setup(ghe_data)
+        # The system applies the field's flag to the district design; each field search explores sizes freely.
+        self.continue_if_design_unmet = self.ghe_manager.continue_if_design_unmet
         self.ghe_manager.continue_if_design_unmet = True
 
         self.fluid = self.ghe_manager.fluid
@@ -1348,12 +1358,8 @@ class Building(BaseSimComp):
         self.num_timesteps = num_timesteps
         self.sim_years = num_timesteps // HOURS_IN_YEAR
 
-        if "maximum_entering_fluid_temperature_c" in bldg_data and "minimum_entering_fluid_temperature_c" in bldg_data:
-            self.max_eft = bldg_data["maximum_entering_fluid_temperature_c"]
-            self.min_eft = bldg_data["minimum_entering_fluid_temperature_c"]
-        else:
-            self.max_eft = 0.0
-            self.min_eft = 0.0
+        self.max_eft: float | None = bldg_data.get("maximum_entering_fluid_temperature_c")
+        self.min_eft: float | None = bldg_data.get("minimum_entering_fluid_temperature_c")
         self.heating_cop_evaluation_temperature = bldg_data.get("heating_cop_evaluation_temperature_c")
         self.cooling_cop_evaluation_temperature = bldg_data.get("cooling_cop_evaluation_temperature_c")
 
@@ -1479,12 +1485,16 @@ class Building(BaseSimComp):
         if self.heating_mode == 1:
             self.heating_cp_offset_reciprocal = 1 / (self.cp * SIMULATION_OPERATING_TEMPERATURE_DIFFERENCE)
 
-    def get_excess_temperature(self):
-        max_temp = np.max(self.t_in)
-        min_temp = np.min(self.t_in)
+    def get_excess_temperature(self) -> float | None:
+        """Return the largest signed excess across this building's configured EFT limits."""
         if self.constant_cop:
             self.heat_transfers_calced = False
-        return max(max_temp - self.max_eft, self.min_eft - min_temp)
+        excesses = []
+        if self.max_eft is not None:
+            excesses.append(np.max(self.t_in) - self.max_eft)
+        if self.min_eft is not None:
+            excesses.append(self.min_eft - np.min(self.t_in))
+        return max(excesses, default=None)
 
     def calc_mass_flow_rate(self, t_in, idx_timestep):
         heating_mode = self.heating_mode
@@ -1562,9 +1572,10 @@ class Building(BaseSimComp):
             else:
                 cooling_temp = self.cooling_cop_evaluation_temperature
                 if cooling_temp is None:
-                    default_cooling_temp = ugt + SIMULATION_CONSTANT_COP_COOLING_OFFSET
-                    cooling_temp = (1 - beta) * default_cooling_temp + beta * ugt
+                    cooling_temp = constant_cop_temperature(ugt, SIMULATION_CONSTANT_COP_COOLING_OFFSET, beta)
                 q_rej_ratio = self.hp_clg.cooling_ratio(cooling_temp)
+                if self.constant_cop:
+                    self.power_hp_clg = self.clg_vals * (q_rej_ratio - 1)
             self.loads -= q_rej_ratio * self.clg_vals
         if self.heating_exists:
             if self.heating_fixed_cop is not None:
@@ -1572,9 +1583,10 @@ class Building(BaseSimComp):
             else:
                 heating_temp = self.heating_cop_evaluation_temperature
                 if heating_temp is None:
-                    default_heating_temp = ugt - SIMULATION_CONSTANT_COP_HEATING_OFFSET
-                    heating_temp = (1 - beta) * default_heating_temp + beta * ugt
+                    heating_temp = constant_cop_temperature(ugt, -SIMULATION_CONSTANT_COP_HEATING_OFFSET, beta)
                 q_extr_ratio = self.hp_htg.heating_ratio(heating_temp)
+                if self.constant_cop:
+                    self.power_hp_htg = self.htg_vals * (1 - q_extr_ratio)
             self.loads += q_extr_ratio * self.htg_vals
 
     def generate_matrix_constant_cop(self, mass_bldg, mass_loop, mass_loop_bldg, idx_timestep, configuration):
@@ -1667,14 +1679,14 @@ class Building(BaseSimComp):
         if self.cooling_exists:
             if self.cooling_fixed_cop is not None:
                 self.power_hp_clg = np.abs(self.clg_vals / self.cooling_fixed_cop)
-            else:
+            elif not self.constant_cop:
                 ratio_clg = self.hp_clg.cooling_ratio(self.t_in)
                 self.power_hp_clg = np.abs(self.clg_vals * (ratio_clg - 1))
 
         if self.heating_exists:
             if self.heating_fixed_cop is not None:
                 self.power_hp_htg = self.htg_vals / self.heating_fixed_cop
-            else:
+            elif not self.constant_cop:
                 ratio_htg = self.hp_htg.heating_ratio(self.t_in)
                 self.power_hp_htg = self.htg_vals * (1 - ratio_htg)
 
@@ -1741,11 +1753,27 @@ class Building(BaseSimComp):
         return self.cooling_fixed_pressure_drop, self.cooling_fixed_pump_efficiency
 
 
+class DesignUnmetError(ValueError):
+    """No district design meets the building temperature limits, and a field does not allow continuing."""
+
+
+def design_unmet_fields_message(field_names: list[str], alternative: str) -> str:
+    fields = ", ".join(field_names)
+    verb = "sets" if len(field_names) == 1 else "set"
+    return (
+        f"Sizing stopped because {fields} {verb} design.continue_if_design_unmet to false. Allow more or deeper "
+        f"boreholes or relax the limits, or set continue_if_design_unmet to true to report {alternative}."
+    )
+
+
 class GHEHPSystem:
+    # Parametric studies compare every design before applying continue_if_design_unmet.
+    apply_continue_if_design_unmet = True
+
     total_loads: np.ndarray[tuple[int], np.dtype[np.float64]]
     nbh_selections: list[str]
     excess_temperatures: list[float]
-    coordinate_locations: dict[str, list[tuple[float, float]]]
+    coordinate_locations: dict[int, dict[str, Any]]
     nbh_values: list[int]
     total_drilling_values: list[float]
     objective_function_values: list[float]
@@ -1760,13 +1788,13 @@ class GHEHPSystem:
         self.number_of_simulations = 0
 
         json_data = load_input_file(f_path_json) if initialization_dict is None else initialization_dict
+        validate_sizing_load_sources(json_data)
         network_data = json_data["network"]
         self.network_type = NetworkType(network_data["type"])
         self.network_mass_flow_control = network_data.get("mass_flow_control", {})
         self.loop_config = CentralLoopType.NETWORK
         self.network_graph: NetworkGraph = compile_network(network_data, component_type_map(json_data), json_data)
         sim_controls = json_data["simulation_control"]
-        validate_sizing_load_sources(json_data)
         self.sim_years = sim_controls["simulation_years"]
         self.search_method = sim_controls["search_method"]
         self.constant_cop = sim_controls["constant_cop"]
@@ -1823,15 +1851,11 @@ class GHEHPSystem:
                 "The canonical network solver only supports source/sink heat exchangers in one-pipe networks."
             )
 
-        ordered_components: list[dict[str, str]] = []
-        for station in network_data["stations"]:
-            component_id = station["component_id"]
-            branch_type = component_type_map(json_data)[component_id]
-            ordered_components.append({"name": component_id, "type": branch_type.value})
-        for segment in network_data["segments"]:
-            thermal_model = segment.get("thermal_model_id")
-            if thermal_model is not None:
-                ordered_components.append({"name": thermal_model, "type": "isolated_horizontal_pipe"})
+        station_ids = [station["component_id"] for station in network_data["stations"]]
+        station_names = set(station_ids)
+        horizontal_ids = [
+            segment["thermal_model_id"] for segment in network_data["segments"] if "thermal_model_id" in segment
+        ]
 
         horiz_data = json_data.get("horizontal_piping", {})
         ugt_data = soil_data.get("ground_temperature_model", {})
@@ -1890,40 +1914,10 @@ class GHEHPSystem:
 
         self.time_step_params = timestep_params_generator(self.time_array)
 
-        # get component names we need to build, validate they exist and are referenced correctly
-        def get_comp_names(
-            component_entries: list[dict[str, str]], comp_list: dict, comp_type_to_check: SimCompType
-        ) -> list[str]:
-            comp_names = [
-                component["name"].upper()
-                for component in component_entries
-                if SimCompType[component["type"].upper()] == comp_type_to_check
-            ]
-            avail_comps = {k.upper() for k in comp_list}
-            for name in comp_names:
-                if name not in avail_comps:
-                    c_type_name = comp_type_to_check.name
-                    msg = f"{c_type_name} name '{name}' referenced by the network is not defined"
-                    raise ValueError(msg)
-            return comp_names
-
-        building_names = get_comp_names(ordered_components, building_data, SimCompType.BUILDING)
-        ghx_names = get_comp_names(ordered_components, ghe_data, SimCompType.GROUND_HEAT_EXCHANGER)
-        hx_names = get_comp_names(ordered_components, hx_data, SimCompType.SOURCE_SINK_HEAT_EXCHANGER)
-        referenced_horizontal_names = [
-            branch.thermal_model_id
-            for branch in self.network_graph.branches.values()
-            if branch.thermal_model_id is not None
-        ]
-        isolated_names = [
-            name.upper() for name in referenced_horizontal_names if "coupled_to_id" not in horiz_data[name]
-        ]
-        coupled_names = [name.upper() for name in referenced_horizontal_names if "coupled_to_id" in horiz_data[name]]
-
         # get needed buildings
         buildings = []
         for this_building_id, this_bldg_data in building_data.items():
-            if this_building_id.upper() in building_names:
+            if this_building_id in station_names:
                 external_loads: dict[str, list[float]] = {}
                 if self.load_method == "hybrid":
                     external_loads = self.hybrid_load_data[this_building_id]
@@ -1948,7 +1942,7 @@ class GHEHPSystem:
 
         heat_exchangers = []
         for this_hx_id, this_hx_data in hx_data.items():
-            if this_hx_id.upper() in hx_names:
+            if this_hx_id in station_names:
                 this_hx = SourceSinkHeatExchanger(this_hx_id, this_hx_data, tg, self.num_timesteps)
                 this_hx.cp = self.cp
                 heat_exchangers.append(this_hx)
@@ -1960,7 +1954,7 @@ class GHEHPSystem:
 
         ground_heat_exchangers = []
         for ghx_id, ghx_item_data in ghe_data.items():
-            if ghx_id.upper() in ghx_names:
+            if ghx_id in station_names:
                 this_ghx = GHX(
                     ghx_id,
                     ghx_item_data,
@@ -2007,38 +2001,18 @@ class GHEHPSystem:
                 raise ValueError("The horizontal response library has no case for the selected pipe parameters.")
             return min(candidates)[1]
 
-        horizontal_branch_data_by_id: dict[str, NetworkBranch] = {}
-        for branch in self.network_graph.branches.values():
-            if branch.thermal_model_id is None:
-                continue
-            if branch.thermal_model_id in horizontal_branch_data_by_id:
-                raise ValueError(f"Horizontal model '{branch.thermal_model_id}' is assigned to more than one branch.")
-            horizontal_branch_data_by_id[branch.thermal_model_id] = branch
-
+        self.network_branch_by_horizontal_id: dict[str, NetworkBranch] = {}
         isolated_pipes = []
         coupled_pipes_dict = {}
 
         if self.use_horizontal:
+            self.network_branch_by_horizontal_id, partners = horizontal_thermal_connections(
+                self.network_graph, horiz_data
+            )
             # PASS 1: Build the components
-            for h_id, h_data in horiz_data.items():
-                is_isolated = h_id.upper() in isolated_names
-                is_coupled = h_id.upper() in coupled_names
-
-                if not is_isolated and not is_coupled:
-                    continue
-
-                if is_coupled:
-                    missing_fields = [field for field in ("coupled_to_id", "spacing_m") if field not in h_data]
-                    if missing_fields:
-                        missing_list = ", ".join(missing_fields)
-                        raise ValueError(f"Coupled pipe '{h_id}' is missing required field(s): {missing_list}.")
-                    if (
-                        isinstance(h_data["spacing_m"], bool)
-                        or not isinstance(h_data["spacing_m"], (int, float))
-                        or h_data["spacing_m"] <= 0.0
-                    ):
-                        raise ValueError(f"Coupled pipe '{h_id}' spacing must be a positive number.")
-
+            for h_id in horizontal_ids:
+                h_data = horiz_data[h_id]
+                is_coupled = "coupled_to_id" in h_data
                 h_soil = Soil(
                     k=soil_data["thermal_conductivity_w_per_m_k"],
                     rho_cp=soil_data["volumetric_heat_capacity_j_per_m3_k"],
@@ -2061,7 +2035,7 @@ class GHEHPSystem:
                 target_k = get_nearest(h_soil.k, np.array(horiz_axes["soil_ks"], dtype=float))
 
                 this_horiz: IsolatedHorizontalPipe | CoupledHorizontalPipe
-                if is_isolated:
+                if not is_coupled:
                     response_key = get_nearest_beta_key(
                         table_single,
                         beta,
@@ -2075,7 +2049,7 @@ class GHEHPSystem:
 
                     this_horiz = IsolatedHorizontalPipe(
                         name=h_id,
-                        length=horizontal_branch_data_by_id[h_id].length,
+                        length=self.network_branch_by_horizontal_id[h_id].length,
                         num_segments=self.horiz_segments,
                         pipe=h_pipe,
                         soil=h_soil,
@@ -2096,7 +2070,7 @@ class GHEHPSystem:
                     this_horiz.comp_type = SimCompType.ISOLATED_HORIZONTAL_PIPE
                     isolated_pipes.append(this_horiz)
 
-                elif is_coupled:
+                else:
                     target_b = get_nearest(h_data["spacing_m"], np.array(horiz_axes["spacings"], dtype=float))
                     response_key = get_nearest_beta_key(
                         table_parallel,
@@ -2114,7 +2088,7 @@ class GHEHPSystem:
 
                     this_horiz = CoupledHorizontalPipe(
                         name=h_id,
-                        length=horizontal_branch_data_by_id[h_id].length,
+                        length=self.network_branch_by_horizontal_id[h_id].length,
                         num_segments=self.horiz_segments,
                         pipe=h_pipe,
                         soil=h_soil,
@@ -2136,46 +2110,8 @@ class GHEHPSystem:
                     )
                     coupled_pipes_dict[h_id] = this_horiz
 
-            # PASS 2: Validate and link the coupled pipes
-            coupled_pipe_names = {name.upper(): name for name in coupled_pipes_dict}
-            for h_id, pipe in coupled_pipes_dict.items():
-                partner_id = horiz_data[h_id].get("coupled_to_id")
-                partner_key = coupled_pipe_names.get(str(partner_id).upper())
-
-                if partner_key is None:
-                    raise ValueError(
-                        f"Coupled pipe '{h_id}' is missing a valid 'coupled_to' partner in the horizontal_piping block."
-                    )
-                if partner_key == h_id:
-                    raise ValueError(f"Coupled pipe '{h_id}' cannot be coupled to itself.")
-
-                partner_data = horiz_data[partner_key]
-                reciprocal_partner = partner_data.get("coupled_to_id")
-                if not isinstance(reciprocal_partner, str) or reciprocal_partner.upper() != h_id.upper():
-                    raise ValueError(f"Coupled pipes '{h_id}' and '{partner_key}' must reference each other.")
-
-                h_data = horiz_data[h_id]
-                incompatible_fields = []
-                for field in ("trench_depth_m", "spacing_m"):
-                    if not isclose(h_data[field], partner_data[field]):
-                        incompatible_fields.append(field)
-                if not isclose(
-                    horizontal_branch_data_by_id[h_id].length,
-                    horizontal_branch_data_by_id[partner_key].length,
-                ):
-                    incompatible_fields.append("network segment length_m")
-                if h_data["counter_flow"] != partner_data["counter_flow"]:
-                    incompatible_fields.append("counter_flow")
-                if h_data["pipe"] != partner_data["pipe"]:
-                    incompatible_fields.append("pipe")
-                if incompatible_fields:
-                    incompatible_list = ", ".join(incompatible_fields)
-                    raise ValueError(
-                        f"Coupled pipes '{h_id}' and '{partner_key}' must have matching properties:"
-                        f" {incompatible_list}."
-                    )
-
-                pipe.coupled_pipe = coupled_pipes_dict[partner_key]
+            for h_id, partner in partners.items():
+                coupled_pipes_dict[h_id].coupled_pipe = coupled_pipes_dict[partner]
 
         # Flatten into the master horizontal list
         horizontal_pipes = isolated_pipes + list(coupled_pipes_dict.values())
@@ -2185,47 +2121,12 @@ class GHEHPSystem:
         self.m_flow_loop = np.zeros(self.num_timesteps)
         self.pump_power_loop = np.zeros(self.num_timesteps)
 
-        def get_bldg(name: str) -> Building | None:
-            return next((obj for obj in buildings if obj.name and obj.name.upper() == name.upper()), None)
-
-        def get_ghx(name: str) -> GHX | None:
-            return next((obj for obj in ground_heat_exchangers if obj.name and obj.name.upper() == name.upper()), None)
-
-        def get_hx(name: str) -> SourceSinkHeatExchanger | None:
-            return next((obj for obj in heat_exchangers if obj.name and obj.name.upper() == name.upper()), None)
-
-        def get_horiz(name: str):
-            return next((obj for obj in horizontal_pipes if obj.name and obj.name.upper() == name.upper()), None)
-
-        # Preserve compact station order or explicit branch order for reports.
-        comp: GHX | Building | SourceSinkHeatExchanger | IsolatedHorizontalPipe | CoupledHorizontalPipe | None
-        for v in ordered_components:
-            comp_type = v["type"]
-            if SimCompType[comp_type.upper()] == SimCompType.BUILDING:
-                comp = get_bldg(v["name"])
-                if comp is not None:
-                    self.components.append(comp)
-            elif SimCompType[comp_type.upper()] == SimCompType.GROUND_HEAT_EXCHANGER:
-                comp = get_ghx(v["name"])
-                if comp is not None:
-                    self.components.append(comp)
-            elif SimCompType[comp_type.upper()] == SimCompType.SOURCE_SINK_HEAT_EXCHANGER:
-                comp = get_hx(v["name"])
-                if comp is not None:
-                    self.components.append(comp)
-            elif SimCompType[comp_type.upper()] in (
-                SimCompType.ISOLATED_HORIZONTAL_PIPE,
-                SimCompType.COUPLED_HORIZONTAL_PIPE,
-            ):
-                if self.use_horizontal:
-                    comp = get_horiz(v["name"])
-                    if comp is not None:
-                        self.components.append(comp)
-
         self.component_by_id = {
-            component.ID if isinstance(component, (Building, GHX)) else component.name: component
-            for component in self.components
+            component.name: component
+            for component in [*buildings, *ground_heat_exchangers, *heat_exchangers, *horizontal_pipes]
         }
+        ordered_ids = station_ids + (horizontal_ids if self.use_horizontal else [])
+        self.components = [self.component_by_id[name] for name in ordered_ids]
         self.network_branch_by_component = {
             branch.component_id: branch
             for branch in self.network_graph.branches.values()
@@ -2249,22 +2150,6 @@ class GHEHPSystem:
             for component in self.components
             if isinstance(component, (IsolatedHorizontalPipe, CoupledHorizontalPipe))
         }
-        self.network_branch_by_horizontal_id: dict[str, NetworkBranch] = {}
-        for branch in self.network_graph.branches.values():
-            if (
-                self.use_horizontal
-                and branch.thermal_model_id is not None
-                and branch.thermal_model_id not in self.horizontal_by_id
-            ):
-                raise ValueError(
-                    f"Network branch '{branch.id}' references missing horizontal model '{branch.thermal_model_id}'."
-                )
-            if self.use_horizontal and branch.thermal_model_id is not None:
-                if branch.thermal_model_id in self.network_branch_by_horizontal_id:
-                    raise ValueError(
-                        f"Horizontal model '{branch.thermal_model_id}' is assigned to more than one network branch."
-                    )
-                self.network_branch_by_horizontal_id[branch.thermal_model_id] = branch
         self.horizontal_pressure_losses = {
             horizontal_id: np.zeros(self.num_timesteps, dtype=float)
             for horizontal_id in self.network_branch_by_horizontal_id
@@ -2386,20 +2271,15 @@ class GHEHPSystem:
             self.solve_system()
         print("Number of simulations completed: ", self.number_of_simulations)
 
-    def calculate_building_excess(self):
-        max_excess = None
-        for building in self.buildings:
-            current_excess = building.get_excess_temperature()
-            if max_excess is None or current_excess > max_excess:
-                max_excess = current_excess
-        return max_excess
+    def calculate_building_excess(self) -> float:
+        excesses = (building.get_excess_temperature() for building in self.buildings)
+        return max((excess for excess in excesses if excess is not None), default=0.0)
 
-    def append_new_coordinates(self, iteration_name):
-        new_index = len(self.coordinate_locations)
-        self.coordinate_locations[new_index] = {}
-        self.coordinate_locations[new_index]["name"] = iteration_name
-        for i, ghe in enumerate(self.ground_heat_exchangers):
-            self.coordinate_locations[new_index][ghe.name] = ghe.borefield_coordinates
+    def append_new_coordinates(self, iteration_name: str) -> None:
+        coordinates = {ghe.name: ghe.borefield_coordinates for ghe in self.ground_heat_exchangers}
+        # The network reserves the "__" prefix for IDs, so this fallback cannot collide with a field.
+        label = "__iteration_name" if "name" in coordinates else "name"
+        self.coordinate_locations[len(self.coordinate_locations)] = {label: iteration_name, **coordinates}
 
     def set_ground_heat_exchanger_size(self, ratio):
         for ghe in self.sizable_ground_heat_exchangers:
@@ -2407,6 +2287,10 @@ class GHEHPSystem:
                 height = max(ghe.ghe_manager.min_height, ratio * ghe.ghe_manager.max_height)
                 ghe.update_ghe_design_height(height)
                 ghe.update_ghe_parameters()
+
+    def fields_stopping_when_design_unmet(self) -> list[str]:
+        """Name the sizable fields whose design.continue_if_design_unmet is false."""
+        return [str(ghe.name) for ghe in self.sizable_ground_heat_exchangers if ghe.continue_if_design_unmet is False]
 
     def size_ground_heat_exchangers(self, size_tolerance=1e-3):
         if len(self.sizable_ground_heat_exchangers) < 1:
@@ -2416,23 +2300,29 @@ class GHEHPSystem:
 
         max_excess_temperature = self.calculate_building_excess()
         if max_excess_temperature > 0:
-            raise Warning("Maximum Height GHE cannot meet temperature constraints. Continuing despite this.")
+            stopping_fields = self.fields_stopping_when_design_unmet() if self.apply_continue_if_design_unmet else []
+            if stopping_fields:
+                raise DesignUnmetError(
+                    f"District design exceeds a building temperature limit by {max_excess_temperature:.3g} °C "
+                    "at maximum borehole height. "
+                    + design_unmet_fields_message(stopping_fields, "the maximum-height design")
+                )
+            warnings.warn(
+                f"District design exceeds a building temperature limit by {max_excess_temperature:.3g} °C "
+                "at maximum borehole height. Reporting the maximum-height design.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            self.set_ground_heat_exchanger_size(r_max)
+            self.solve_system(detailed=True)
+            self._record_height_iteration(self.calculate_building_excess())
             return
         while True:
             r_mid = 0.5 * (r_min + r_max)
             self.set_ground_heat_exchanger_size(r_mid)
             self.solve_system(detailed=False)
             mid_et = self.calculate_building_excess()
-            self.nbh_selections.append(self.nbh_selections[-1])
-            self.excess_temperatures.append(mid_et)
-            nbh_val, td_val, height_val = self.get_nbh_and_td()
-            self.nbh_values.append(nbh_val)
-            self.total_drilling_values.append(td_val)
-            self.borehole_heights.append(height_val)
-            self.objective_function_values.append(0.0)
-            if self.search_method == "nelder_mead":
-                self.angles.append(self.angles[-1])
-                self.nbh_vectors.append(self.nbh_vectors[-1])
+            self._record_height_iteration(mid_et)
             if mid_et > 0:
                 r_min = r_mid
             else:
@@ -2441,8 +2331,22 @@ class GHEHPSystem:
                 break
         self.set_ground_heat_exchanger_size(r_max)
         self.solve_system(detailed=True)
-        _ = self.calculate_building_excess()
+        # The search summary ends with the selected design, which the last bisection step may have rejected.
+        self._record_height_iteration(self.calculate_building_excess())
         return
+
+    def _record_height_iteration(self, excess_temperature: float) -> None:
+        """Add a borehole-height sizing iteration of the current layout to the search summary."""
+        self.nbh_selections.append(self.nbh_selections[-1])
+        self.excess_temperatures.append(excess_temperature)
+        nbh_val, td_val, height_val = self.get_nbh_and_td()
+        self.nbh_values.append(nbh_val)
+        self.total_drilling_values.append(td_val)
+        self.borehole_heights.append(height_val)
+        self.objective_function_values.append(0.0)
+        if self.search_method == "nelder_mead":
+            self.angles.append(self.angles[-1])
+            self.nbh_vectors.append(self.nbh_vectors[-1])
 
     def initialize_system_ghes(self, need_penalty=False):
         # Get penalty multiplier based on the estimated number of maximum boreholes and maximum borehole height.
@@ -2473,10 +2377,11 @@ class GHEHPSystem:
                 ng = ghe.ghe_manager.geometric_constraint.no_go_boundaries
                 if ng is not None:
                     nogo_zones.extend(ng)
+                # One grid spans every field, so its spacing must meet the largest of their minimum spacings.
                 if b_min is None:
                     b_min = ghe.ghe_manager.geometric_constraint.b_min
                 else:
-                    b_min = min(b_min, ghe.ghe_manager.geometric_constraint.b_min)
+                    b_min = max(b_min, ghe.ghe_manager.geometric_constraint.b_min)
             else:
                 raise ValueError(
                     'All GHEs must be of type "BIRECTANGLECONSTRAINED" for use in the global BUPCRS'
@@ -2486,6 +2391,21 @@ class GHEHPSystem:
         self.domain, self.field_descriptors = polygonal_land_constraint_multi_field(
             b_min, property_boundaries, no_go_boundaries=nogo_zones
         )
+        # Keep only the layouts in which every field is within its maximum_borehole_count.
+        caps = [ghe.ghe_manager.max_boreholes for ghe in self.sizable_ground_heat_exchangers]
+        if any(cap is not None for cap in caps):
+            kept = [
+                index
+                for index, fields in enumerate(self.domain)
+                if all(cap is None or len(coordinates) <= cap for coordinates, cap in zip(fields, caps, strict=True))
+            ]
+            if not kept:
+                raise ValueError(
+                    "No global BUPCRS layout keeps every field within its maximum_borehole_count. Raise the counts, "
+                    "or increase the minimum borehole spacing."
+                )
+            self.domain = [self.domain[index] for index in kept]
+            self.field_descriptors = [self.field_descriptors[index] for index in kept]
 
         def objective(field_index, ignore_previous=False, detailed=False):
             self.guess_idx += 1
@@ -2551,10 +2471,16 @@ class GHEHPSystem:
             x_range = np.arange(0, len(self.domain))
             total = x_range.shape[0]
             sample_rate = self.sample_rate
+            candidates = []
             for i, index in enumerate(x_range):
                 if index % sample_rate == 0:
                     print(f"Percent Completed: {100 * index / total}")
-                _ = objective(i)
+                candidates.append((i, objective(i), self.total_drilling_values[-1]))
+            # Rebuild the selected layout, which need not be the last one evaluated.
+            selected_idx = self._select_exhaustive_candidate(candidates)
+            _ = objective(selected_idx, ignore_previous=True)
+            if self.remove_boreholes:
+                final_bupcrs_adjustment(self.domain[selected_idx])
         else:
             min_idx = 0
             max_idx = len(self.domain) - 1
@@ -2594,6 +2520,17 @@ class GHEHPSystem:
                     "There has been an error in the bracketing logic of the"
                     ' "design_system_single_bupcrs" algorithm. Please report.'
                 )
+
+    @staticmethod
+    def _select_exhaustive_candidate(candidates: list[tuple[Any, float, float]]) -> Any:
+        """Return the key of the layout that meets the limits with the least drilling, or else has the least excess.
+
+        Each candidate is a layout's key, its excess temperature, and its total drilling at maximum borehole height.
+        """
+        feasible = [candidate for candidate in candidates if candidate[1] <= 0]
+        if feasible:
+            return min(feasible, key=lambda candidate: candidate[2])[0]
+        return min(candidates, key=lambda candidate: candidate[1])[0]
 
     @staticmethod
     def _get_rowwise_spacing_bounds(ground_heat_exchangers):
@@ -2649,10 +2586,13 @@ class GHEHPSystem:
             x_range = np.linspace(min_target_spacing, max_target_spacing, num=19)
             total = x_range.shape[0]
             sample_rate = self.sample_rate
+            candidates = []
             for i, spacing in enumerate(x_range):
                 if i % sample_rate == 0:
                     print(f"Percent Completed: {100 * i / total}")
-                _ = objective(spacing)
+                candidates.append((spacing, objective(spacing), self.total_drilling_values[-1]))
+            # Rebuild the selected layout, which need not be the last one evaluated.
+            _ = objective(self._select_exhaustive_candidate(candidates))
         else:
             min_result = objective(max_target_spacing)
             max_result = objective(min_target_spacing)
@@ -2778,7 +2718,7 @@ class GHEHPSystem:
                 self.nbh_selections.append(max_eval_key)
                 self.borehole_heights.append(max_height)
                 return total_drilling_val
-            elif min_eft < 0 and max_eft < 0:
+            elif min_eft <= 0 and max_eft <= 0:
                 _, _ = self.inner_obj_func(ratios * r_min)
                 self.excess_temperatures.append(min_eft)
                 nbh_val, total_drilling_val, height_val = self.get_nbh_and_td()
@@ -2835,14 +2775,22 @@ class GHEHPSystem:
                 raise ValueError("Bisection search in NBH ray-cast is producing unexpected results.")
 
         number_of_search_dimensions = number_of_sizable_ghes - 1
-        if self.exhaustive_search:
+        if number_of_search_dimensions == 0:
+            # With one sizable field, the borehole-count ray has no direction to optimize.
+            objective([])
+        elif self.exhaustive_search:
             x_range = np.linspace(0, PI_OVER_2, num=19)
             total = x_range.shape[0] ** number_of_search_dimensions
             sample_rate = self.sample_rate
+            best_angles, best_value = None, np.inf
             for index, angles in enumerate(product(x_range, repeat=number_of_search_dimensions)):
                 if index % sample_rate == 0:
                     print(f"Percent Completed: {100 * index / total}")
-                objective(angles)
+                value = objective(angles)
+                if value < best_value:
+                    best_angles, best_value = angles, value
+            # Rebuild the best design, which need not be the last one evaluated.
+            objective(best_angles)
         else:
             initial_guess = [0.5 * PI_OVER_2 for _ in range(number_of_search_dimensions)]
             initial_simplex = [initial_guess]
@@ -2873,6 +2821,13 @@ class GHEHPSystem:
                 print(f"Finished Nelder-Mead Round: {i}; Solver Successful?: {result.success}")
 
             _ = objective(initial_guess)
+
+        # A cached evaluation restores the reported coordinates. Rebuild the selected fields
+        # so height sizing starts with their geometry and simulated building EFTs.
+        for ghe in self.sizable_ground_heat_exchangers:
+            ghe.update_ghe_design_coordinate(ghe.borefield_coordinates)
+            ghe.update_ghe_parameters()
+        self.solve_system(detailed=False)
 
     def get_nbh_and_td(self):
         nbh_val = 0
@@ -3554,11 +3509,15 @@ class GHEHPSystem:
             output_path.parent.mkdir(parents=True)
         output_data.to_csv(output_path, float_format="%0.4f")
         if output_path_2 is not None:
+            if self.search_method in ("global_bupcrs", "global_bupcrs_br", "global_rowwise"):
+                selection_name = "Borefield Layout Selection"
+                objective_unit = "C"
+            else:
+                selection_name = "Borehole Count Selections"
+                objective_unit = "m"
             output_data = pd.DataFrame()
             output_data.index.name = csv_columns.output_column(csv_columns.SEARCH, "Iteration", "-")
-            output_data[csv_columns.output_column(csv_columns.SEARCH, "Borehole Count Selections", "-")] = (
-                self.nbh_selections
-            )
+            output_data[csv_columns.output_column(csv_columns.SEARCH, selection_name, "-")] = self.nbh_selections
             output_data[csv_columns.output_column(csv_columns.SEARCH, "Excess Temperature", "C")] = (
                 self.excess_temperatures
             )
@@ -3566,7 +3525,7 @@ class GHEHPSystem:
             output_data[csv_columns.output_column(csv_columns.SEARCH, "Total Drilling Length", "m")] = (
                 self.total_drilling_values
             )
-            output_data[csv_columns.output_column(csv_columns.SEARCH, "Objective Function Value", "m")] = (
+            output_data[csv_columns.output_column(csv_columns.SEARCH, "Objective Function Value", objective_unit)] = (
                 self.objective_function_values
             )
             output_data[csv_columns.output_column(csv_columns.SEARCH, "Borehole Height", "m")] = self.borehole_heights
@@ -3579,5 +3538,5 @@ class GHEHPSystem:
                 output_path_2.parent.mkdir(parents=True)
             output_data.to_csv(output_path_2, float_format="%0.4f")
         if output_path_coordinates is not None:
-            with open(output_path_coordinates, "w") as output_file:
+            with open(output_path_coordinates, "w", encoding="utf-8") as output_file:
                 json.dump(self.coordinate_locations, output_file)

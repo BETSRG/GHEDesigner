@@ -139,7 +139,16 @@ class Zone:
         return np.insert(average_loads, 0, 0.0)
 
     def convert_ground_hybrid_loads_to_hp_loads(self, common_time):
-        self.q_htg_hybrid = self.q_ext_common / (1 - 1 / self.COP_htg) * (-1)
+        if not np.any(self.q_htg_1yr != 0):
+            self.q_htg_hybrid = np.zeros_like(self.q_ext_common)
+        elif self.COP_htg <= 1:
+            # A heat pump with a COP of 1 extracts no ground heat, so ground loads cannot recover its heating load.
+            raise ValueError(
+                f"Building '{self.name}' requires a heating COP above 1 for the hybrid load method "
+                f"(got {self.COP_htg})."
+            )
+        else:
+            self.q_htg_hybrid = self.q_ext_common / (1 - 1 / self.COP_htg) * (-1)
         self.q_clg_hybrid = self.q_rej_common / (1 + 1 / self.COP_clg)
         self.hybrid_time_array = common_time
 
@@ -274,7 +283,7 @@ class ProcessLoads:
             elif np.any(zone.q_htg_1yr != 0):
                 raise ValueError(f"Building '{bldg_id}' is missing 'heating_cop'.")
             else:
-                zone.COP_htg = 1.0  # assigning harmless value
+                zone.COP_htg = 1.0  # unused: the building has no heating load
 
             if "heat_pump_cop" in cooling_source:
                 zone.COP_clg = float(cooling_source["heat_pump_cop"])

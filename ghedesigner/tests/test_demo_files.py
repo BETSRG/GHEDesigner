@@ -196,6 +196,60 @@ def test_fixed_field_ignores_spacing_on_single_borehole_axis(tmp_path: Path) -> 
     assert run(source, tmp_path) == 0
 
 
+def test_fixed_field_with_one_building_exports_same_g_function(tmp_path: Path) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "pre_designed_manual.json"
+    field_only = tmp_path / "field_only"
+    assert run(demo, field_only) == 0
+
+    data = loads(demo.read_text())
+    data["buildings"] = {
+        "building1": {"total_load_source": {"file_path": "unused.csv", "column_number": 0, "value_units": "W"}}
+    }
+    input_path = tmp_path / "with_building.json"
+    input_path.write_text(dumps(data))
+    with_building = tmp_path / "with_building"
+
+    assert run(input_path, with_building) == 0
+    for filename in ("Gfunction.csv", "SimulationSummary.json"):
+        assert (with_building / filename).read_bytes() == (field_only / filename).read_bytes()
+
+
+def test_standalone_run_preserves_each_fields_outputs(tmp_path: Path) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = loads((demos / "find_design_near_square_single_u_tube.json").read_text())
+    sized = data["ground_heat_exchangers"]["ghe1"]
+    fixed = loads((demos / "pre_designed_manual.json").read_text())["ground_heat_exchangers"]["ghe1"]
+    shorter = {**fixed, "fixed_borefield": {**fixed["fixed_borefield"], "active_borehole_length_m": 90}}
+    data["ground_heat_exchangers"] = {"North/Loop": fixed, "North Loop": shorter, "South": sized}
+    input_path = tmp_path / "fields.json"
+    input_path.write_text(dumps(data))
+    output = tmp_path / "results"
+
+    assert run(input_path, output) == 0
+    assert {p.name for p in output.iterdir()} == {"1-North_Loop", "2-North_Loop", "3-South"}
+    fixed_outputs = {"SimulationSummary.json", "Gfunction.csv"}
+    sized_outputs = fixed_outputs | {
+        "SimulationSummary.txt",
+        "BoreFieldData.csv",
+        "Loadings.csv",
+        "TimeDependentValues.csv",
+    }
+    for directory, name, expected in (
+        ("1-North_Loop", "North/Loop", fixed_outputs),
+        ("2-North_Loop", "North Loop", fixed_outputs),
+        ("3-South", "South", sized_outputs),
+    ):
+        folder = output / directory
+        assert {p.name for p in folder.iterdir()} == expected
+        with (folder / "Gfunction.csv").open(newline="") as f:
+            assert next(csv.reader(f))[0] == f"{name}: Log Time Ratio [-]"
+
+    first = loads((output / "1-North_Loop" / "SimulationSummary.json").read_text())
+    second = loads((output / "2-North_Loop" / "SimulationSummary.json").read_text())
+    assert first["log_time"] != second["log_time"]
+    assert "ghe_system" in loads((output / "3-South" / "SimulationSummary.json").read_text())
+
+
 @pytest.mark.parametrize(
     ("demo_name", "ghe_name"),
     [
@@ -220,6 +274,33 @@ def test_rejects_conflicting_sizing_load_sources(tmp_path: Path, demo_name: str,
     output_directory = tmp_path / "results"
     assert run(input_path, output_directory) == 1
     assert not output_directory.exists()
+
+
+@pytest.mark.parametrize("ghe_1_continues", [False, True])
+def test_district_sizing_honors_continue_if_design_unmet(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], ghe_1_continues: bool
+) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / "Network_Sizing_3GHE_6HP_RowWise.json")
+    # No field can keep the entering fluid temperature within this narrow band.
+    for building in data["buildings"].values():
+        building["minimum_entering_fluid_temperature_c"] = 15.0
+        building["maximum_entering_fluid_temperature_c"] = 20.0
+    for name, ghe in data["ground_heat_exchangers"].items():
+        ghe["design"]["continue_if_design_unmet"] = ghe_1_continues or name != "ghe_1"
+    input_path = tmp_path / "district.json"
+    input_path.write_text(dumps(data))
+    output_directory = tmp_path / "results"
+
+    if ghe_1_continues:
+        with pytest.warns(RuntimeWarning, match="Reporting the maximum-height design"):
+            assert run(input_path, output_directory) == 0
+        assert (output_directory / "Search_Summary.csv").is_file()
+    else:
+        assert run(input_path, output_directory) == 1
+        message = capsys.readouterr().err
+        assert "District design exceeds a building temperature limit" in message
+        assert "because ghe_1 sets design.continue_if_design_unmet to false" in message
+        assert not output_directory.exists()
 
 
 def test_district_sizing_requires_a_building_eft_limit(tmp_path: Path) -> None:
@@ -258,6 +339,20 @@ def _district_without_buildings() -> dict:
     network["component_pumps"] = {}
     del network["pumps"]["network_pump_building1"]
     return data
+
+
+def test_district_without_buildings_runs_district_simulation(tmp_path: Path) -> None:
+    data = _district_without_buildings()
+    assert not validate_input_data(data)
+    input_path = tmp_path / "district.json"
+    input_path.write_text(dumps(data))
+    output_directory = tmp_path / "results"
+
+    assert run(input_path, output_directory) == 0
+    assert {path.name for path in output_directory.iterdir()} == {"district.csv"}
+    results = pd.read_csv(output_directory / "district.csv")
+    assert "ghe1: Entering Fluid Temperature [C]" in results.columns
+    assert len(results) == HOURS_IN_YEAR
 
 
 def test_district_without_buildings_cannot_size_fields() -> None:
@@ -1253,12 +1348,22 @@ def test_demo_files(demo_file_path: Path, time_str: str):
             assert "log_time" in actual_results
             assert "g_values" in actual_results
     elif output_files[1].is_file():
-        with open(output_files[1]) as input_file:
-            csv_reader = list(csv.reader(input_file))
-            last_row = csv_reader[-1]
-            actual_length = float(last_row[4])
-            actual_nbh = int(last_row[3])
-            assert_demo_result_matches_any(actual_length, actual_nbh, expected_results)
+        with output_files[1].open(newline="") as input_file:
+            rows = list(csv.DictReader(input_file))
+        method = loads(demo_file_path.read_text())["simulation_control"]["search_method"]
+        if method in ("global_bupcrs", "global_bupcrs_br", "global_rowwise"):
+            first = rows[0]
+            selection = first["Search: Borefield Layout Selection [-]"]
+            if method == "global_rowwise":
+                assert selection.endswith("m")
+                assert float(selection[:-1]) > 0
+            else:
+                assert "X" in selection
+            assert first["Search: Objective Function Value [C]"] == first["Search: Excess Temperature [C]"]
+        last_row = rows[-1]
+        actual_length = float(last_row["Search: Total Drilling Length [m]"])
+        actual_nbh = int(last_row["Search: Total Borehole Count [-]"])
+        assert_demo_result_matches_any(actual_length, actual_nbh, expected_results)
 
     else:
         raise ValueError(f"No relevant output file was found in: {out_dir}")
