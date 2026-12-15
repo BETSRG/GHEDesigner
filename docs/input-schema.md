@@ -16,6 +16,10 @@ and physical quantities include their units in the property name. Common suffixe
 `_l_per_s`, `_pa`, `_w`, `_c`, `_w_per_m_k`, and `_j_per_m3_k`. Fractions use `_fraction`; dimensionless coefficients
 have no unit suffix.
 
+Numbers must be finite and fit in a double-precision float, so the JSON readers' `NaN`, `Infinity`, `1e400` and
+integers of hundreds of digits are rejected. Integer fields, such as column numbers and study sample counts, require
+whole numbers written without a decimal point, `2`, not `2.0`, within the range of a 64-bit integer.
+
 ## Top-level sections
 
 | Property                      | Purpose                                                                                             |
@@ -51,7 +55,8 @@ The `soil` object requires:
 
 Horizontal pipe heat transfer additionally uses `soil.ground_temperature_model`, which contains
 `annual_temperature_amplitude_c`, `semiannual_temperature_amplitude_c`, `annual_phase_lag_days`, and
-`semiannual_phase_lag_days`.
+`semiannual_phase_lag_days`. Validation requires it when `simulation_control.horizontal_simulation_considered` is true
+and the input defines `horizontal_piping`.
 
 ## Simulation controls
 
@@ -146,7 +151,8 @@ are set separately with `heating_cop_evaluation_temperature_c` and `cooling_cop_
 ## Heat pump performance maps
 
 Each object in `heat_pumps` requires `cooling_performance`, `heating_performance`,
-`design_mass_flow_rate_kg_per_s`, `design_pressure_drop_pa`, and `pump_efficiency_fraction`.
+`design_mass_flow_rate_kg_per_s`, `design_pressure_drop_pa`, and `pump_efficiency_fraction`. Building pump power
+divides by the efficiency, so it must be above 0 and at most 1. The design mass flow rate must be above 0.
 
 Both performance objects contain two quadratic curves evaluated against entering fluid temperature in C:
 
@@ -157,7 +163,9 @@ Both performance objects contain two quadratic curves evaluated against entering
 
 For coefficients `a`, `b`, and `c`, GHEDesigner evaluates `a * T^2 + b * T + c`. The capacity polynomial returns watts
 directly; no separate reference-capacity input is used. Optional `minimum_curve_temperature_c` and
-`maximum_curve_temperature_c` fields hold a curve at its endpoint value outside the fitted temperature range.
+`maximum_curve_temperature_c` fields hold a curve at its endpoint value outside the fitted temperature range. An
+omitted minimum defaults to 10 °C below the undisturbed ground temperature and an omitted maximum to 15 °C above it,
+and the minimum, given or default, may not exceed the maximum.
 
 A performance map represents one heat pump, and a building is modeled as an equivalent bank of identical heat pumps
 operating in parallel. For each mode, **Required Part Load Ratio** is the building load divided by one heat pump's
@@ -175,15 +183,40 @@ Each GHE requires these fields:
 - `borehole`, with `top_depth_below_grade_m` and `diameter_m`.
 - `design_volumetric_flow_rate_per_borehole_l_per_s`, which is a volumetric design flow for one borehole, not the
   entire field.
-- Either `fixed_borefield` for a pre-designed field or both `borefield_layout_constraints` and `design` for sizing.
+- Either `fixed_borefield` for a pre-designed field or both `borefield_layout_constraints` and `design` for sizing,
+  not both.
+
+Conductivities, heat capacities, pipe and borehole diameters, and active borehole lengths must be positive. A U-tube's
+`inner_diameter_m` must be below its `outer_diameter_m`, and a coaxial pipe's diameters must increase from
+`inner_pipe_inner_diameter_m` to `outer_pipe_outer_diameter_m`. Pipes must fit inside the borehole: a U-tube's
+`shank_spacing_m`, the outer-wall gap between its pipes, plus two `outer_diameter_m` may not exceed the borehole
+`diameter_m`; a double U-tube's four pipes overlap below a shank spacing of (sqrt(2) - 1) outer diameters; and a
+coaxial `outer_pipe_outer_diameter_m` may not exceed the borehole diameter. A study's largest outer pipe diameter must
+fit each field it changes in the same way. A `design` needs `minimum_active_borehole_length_m` at
+or below `maximum_active_borehole_length_m`, and its minimum entering fluid temperature below its maximum, as does a
+building that sets both limits.
 
 `fixed_borefield.arrangement` is `manual` or `rectangle`. Manual fields use `active_borehole_length_m` and
 `borehole_coordinates_m`. Rectangular fields use `active_borehole_length_m`, `borehole_count_x`, `borehole_count_y`,
-`borehole_spacing_x_m`, and `borehole_spacing_y_m`.
+`borehole_spacing_x_m`, and `borehole_spacing_y_m`. Fixed fields require the distance between distinct borehole
+centers to be at least the borehole radius. An axis with only one borehole can use zero spacing.
 
 Sizing constraints select a lowercase `method`: `bi_rectangle`, `bi_rectangle_constrained`, `bi_zoned_rectangle`,
 `near_square`, `rectangle`, or `rowwise`. Geometry, spacing, rotation, and boundary fields use explicit `_m` or
 `_degrees` suffixes.
+A `rowwise` search tries rotations from `minimum_rotation_degrees` up to, but not including,
+`maximum_rotation_degrees` in steps of `rotation_step_degrees`, so the minimum must be below the maximum and the step
+above zero. Every spacing used to lay out boreholes, `design_volumetric_flow_rate_per_borehole_l_per_s`, and
+`design.minimum_active_borehole_length_m` must be above zero, and a field's minimum spacing may not exceed any of its
+maximum spacings. A rectangular `fixed_borefield` needs at least one borehole along each axis.
+
+The optional `design.maximum_borehole_count` is a whole number of at least 1 that caps the boreholes a field may
+receive, including that count. Standalone and district sizing apply it to every layout method except `rowwise`, which
+sizes by spacing and rejects it. Global BUPCRS keeps only the shared layouts in which every field is within its cap.
+
+`design.continue_if_design_unmet` decides what happens when no available field meets the EFT limits. When it is
+true, standalone sizing returns the smallest or largest available field. When it is false, sizing stops with an error.
+District sizing applies the flag as described under [District network](#district-network).
 
 ### GHE circulation pumps
 
@@ -225,7 +258,8 @@ active mode's `pump_efficiency_fraction`.
 
 `network.type` is `one_pipe` or `two_pipe`. Both use an ordered compact representation:
 
-- `stations`: each physical component exactly once, in distribution order, as a `component_id`.
+- `stations`: each physical component exactly once, in distribution order, as a `component_id`. At least one station
+  must be a ground heat exchanger.
 - `segments`: physical connections with `id`, `from_component_id`, `to_component_id`, `length_m`, and
   `minor_loss_coefficient`. Segments without a horizontal thermal model also require `diameter_m` and
   `surface_roughness_m`.
@@ -254,17 +288,36 @@ In a two-pipe network, each building pump supplies the head required by the supp
 GHE branches' configured hydraulic losses. When several GHEs operate at prescribed flows, the highest-loss path sets
 the required head. The calculation assumes hydraulic balancing absorbs the excess head on lower-loss paths.
 
-When `parametric_study` is present, it explicitly requires `study_type` and
-`ground_heat_exchanger_ids_to_modify`. Parameter value specifications also require `parameter_range` to distinguish
-range expansion from a literal list of values.
+A `parametric_study` runs only on a district input with a `network`; validation rejects one in a standalone input.
+It explicitly requires `study_type` and `ground_heat_exchanger_ids_to_modify`, which must name GHEs that appear as
+network stations. Validation applies each `updated_topology` option to the network and reports unknown stations,
+repeated moves, and cycles. `pipe_inner_outer_diameters_m` varies U-tube diameters, so it cannot target a coaxial
+field. Studies of other parameters support coaxial fields and leave the pipe-diameter cells of the results blank.
+Parameter value specifications also require `parameter_range` to distinguish range expansion from a literal list of
+values. A range is `[start, stop, count]`. The inner and outer pipe diameters pair up, so they need the same number of
+values. A `combination` study runs every combination of the parameters' values. An `enumerate` study steps through
+them together, so each parameter, including the `updated_topology` options, needs the same number of values, or one.
+Every value must meet the limits of the input it changes: positive grout conductivities and lengths, a length no
+shorter than each sized field's `minimum_active_borehole_length_m` because it replaces the maximum, inner diameters
+below their paired outer diameters, and temperature modifications that keep each building's minimum entering fluid
+temperature below its maximum in every design.
+
+If a district design exceeds a building temperature limit at maximum borehole height, sizing stops with an error when
+any sized field sets `design.continue_if_design_unmet` to false. When every sized field sets it to true, sizing warns
+and reports the maximum-height simulation. A parametric study selects the design with the least drilling among those
+that meet the temperature limits. If all designs exceed a limit, the study stops with an error when any sized field
+sets the flag to false. Otherwise it selects the smallest temperature excess and uses drilling length to break ties.
 
 ## Horizontal piping and source/sink heat exchangers
 
 Each `horizontal_piping` object requires `trench_depth_m` and a `pipe` construction definition. Its physical length is
 the `length_m` of the network segment that references it. A coupled pair also supplies `coupled_to_id`, `spacing_m`,
-and `counter_flow`.
+and `counter_flow`. With horizontal thermal simulation enabled, assign each active model to a single branch.
+Each coupled model must reference its partner, and both must use the same pipe construction, segment length,
+trench depth, spacing, and flow direction setting. With thermal simulation disabled, multiple branches may
+use the same model for hydraulic diameter and roughness.
 
 Each `source_sink_heat_exchangers` object requires `effectiveness_fraction`, `source_temperature_c`,
 `source_mass_flow_rate_kg_per_s`, `cut_in_temperature_c`, and `cut_out_temperature_c`. Optional component `hydraulics`
 uses `type: "passive"` and a paired `reference_mass_flow_rate_kg_per_s` and `reference_pressure_drop_pa` design point.
-Source/sink heat exchangers are supported only in one-pipe networks.
+Source/sink heat exchangers are supported only in one-pipe networks, and validation rejects them in a two-pipe input.

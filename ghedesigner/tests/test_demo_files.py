@@ -135,6 +135,29 @@ def test_standalone_sizing_checks_requested_load_method(tmp_path: Path, method: 
         assert "Standalone sizing uses the hybrid load method" in result.output
 
 
+@pytest.mark.parametrize(
+    ("demo", "x", "y", "minimum", "maximum"),
+    [("rectangle", 10, 10, 6, 6), ("bi_rectangle", 10, 4, 5, 7), ("bi_zoned_rectangle", 10, 4, 5, 7)],
+)
+def test_validation_detects_empty_rectangular_layouts(
+    tmp_path: Path, demo: str, x: float, y: float, minimum: float, maximum: float
+) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"find_design_{demo}_single_u_tube.json")
+    layout = _first_ghe(data)["borefield_layout_constraints"]
+    layout.update(length_m=x, width_m=y, minimum_borehole_spacing_m=minimum)
+    for key in layout:
+        if key.startswith("maximum_borehole_spacing"):
+            layout[key] = maximum
+    source = tmp_path / "design.json"
+    source.write_text(dumps(data))
+    for args in (["--validate-only", str(source)], [str(source), str(tmp_path / "out")]):
+        result = CliRunner().invoke(run_manager_from_cli, args)
+        assert result.exit_code == 1
+        assert "No rectangular layout can span" in result.output
+    layout.update(length_m=30, width_m=30)
+    assert validate_input_data(data) == []
+
+
 def test_cli_reports_standalone_sizing_failure(tmp_path: Path) -> None:
     data = load_input_file(Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json")
     _first_ghe(data)["design"].update(maximum_borehole_count=1, continue_if_design_unmet=False)
@@ -147,6 +170,30 @@ def test_cli_reports_standalone_sizing_failure(tmp_path: Path) -> None:
     assert "Error: Search failed" in result.output
     assert isinstance(result.exception, SystemExit)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("spacing", [0, 0.01])
+def test_validation_detects_duplicate_fixed_boreholes(spacing: float) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / "pre_designed_manual.json")
+    field = _first_ghe(data)["fixed_borefield"]
+    field["borehole_coordinates_m"].append({"x": spacing, "y": 0})
+    assert "duplicate boreholes" in validate_input_data(data)[0].message
+
+
+def test_validation_rejects_pipe_just_outside_borehole() -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / "pre_designed_manual.json")
+    ghe = _first_ghe(data)
+    pipe = ghe["pipe"]
+    pipe["shank_spacing_m"] = ghe["borehole"]["diameter_m"] - 2 * pipe["outer_diameter_m"] + 4e-10
+    assert "pipe does not fit" in validate_input_data(data)[0].message
+
+
+def test_fixed_field_ignores_spacing_on_single_borehole_axis(tmp_path: Path) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / "pre_designed_rectangle.json")
+    _first_ghe(data)["fixed_borefield"].update(borehole_count_x=1, borehole_spacing_x_m=0)
+    source = tmp_path / "single-row.json"
+    source.write_text(dumps(data))
+    assert run(source, tmp_path) == 0
 
 
 @pytest.mark.parametrize(
@@ -300,6 +347,180 @@ def _swap(mapping: dict, first: str, second: str) -> None:
     mapping[first], mapping[second] = mapping[second], mapping[first]
 
 
+@pytest.mark.parametrize(
+    ("demo", "change", "message"),
+    [
+        (
+            "find_design_near_square_single_u_tube",
+            lambda ghe, _data: _swap(ghe["pipe"], "inner_diameter_m", "outer_diameter_m"),
+            "GHE 'ghe1' requires a pipe inner_diameter_m below its outer_diameter_m (found 0.04216 m and 0.03404 m).",
+        ),
+        (
+            "find_design_near_square_coaxial",
+            lambda ghe, _data: _swap(ghe["pipe"], "inner_pipe_outer_diameter_m", "outer_pipe_inner_diameter_m"),
+            "GHE 'ghe1' requires coaxial pipe diameters that increase from inner_pipe_inner_diameter_m to "
+            "outer_pipe_outer_diameter_m",
+        ),
+        (
+            "find_design_near_square_single_u_tube",
+            lambda ghe, _data: _swap(
+                ghe["design"], "minimum_active_borehole_length_m", "maximum_active_borehole_length_m"
+            ),
+            "GHE 'ghe1' has a minimum_active_borehole_length_m of 135 m, above its maximum_active_borehole_length_m of "
+            "60 m.",
+        ),
+        (
+            "find_design_near_square_single_u_tube",
+            lambda ghe, _data: ghe["design"].update(minimum_entering_fluid_temperature_c=35),
+            "GHE 'ghe1' design has a minimum_entering_fluid_temperature_c of 35 °C, which must be below its "
+            "maximum_entering_fluid_temperature_c of 35 °C.",
+        ),
+        (
+            "Network_Sizing_3GHE_6HP_BUPCRS",
+            lambda _ghe, data: data["buildings"]["bldg_1_zone_1"].update(minimum_entering_fluid_temperature_c=40),
+            "Building 'bldg_1_zone_1' has a minimum_entering_fluid_temperature_c of 40 °C",
+        ),
+    ],
+    ids=["u-tube-diameters", "coaxial-diameters", "lengths", "ghe-temperatures", "building-temperatures"],
+)
+def test_validation_requires_ordered_limits_and_diameters(demo: str, change, message: str) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{demo}.json")
+    change(next(iter(data["ground_heat_exchangers"].values())), data)
+
+    (diagnostic,) = validate_input_data(data)
+
+    assert message in diagnostic.message
+
+
+@pytest.mark.parametrize(
+    ("demo", "path"),
+    [
+        ("find_design_near_square_single_u_tube", ("grout", "thermal_conductivity_w_per_m_k")),
+        ("find_design_near_square_single_u_tube", ("pipe", "inner_diameter_m")),
+        ("find_design_near_square_single_u_tube", ("borehole", "diameter_m")),
+        ("find_design_near_square_single_u_tube", ("design", "maximum_active_borehole_length_m")),
+        ("find_design_near_square_coaxial", ("pipe", "inner_pipe_inner_diameter_m")),
+        ("pre_designed_manual", ("fixed_borefield", "active_borehole_length_m")),
+    ],
+)
+def test_validation_requires_positive_borehole_quantities(demo: str, path: tuple[str, str]) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{demo}.json")
+    section, key = path
+    next(iter(data["ground_heat_exchangers"].values()))[section][key] = 0
+
+    diagnostic = validate_input_data(data)[0]
+
+    # A field in one of several variants is reported on the variant's object, with the bound among the suggestions.
+    assert f"/{section}" in diagnostic.pointer
+    assert any(
+        "0 is less than or equal to the minimum of 0" in text for text in (diagnostic.message, *diagnostic.suggestions)
+    )
+
+
+@pytest.mark.parametrize(
+    ("demo", "count", "message"),
+    [
+        ("find_design_near_square_single_u_tube", 9, None),
+        ("find_design_near_square_single_u_tube", 9.5, "9.5 is not of type 'integer'"),
+        ("find_design_near_square_single_u_tube", 0, "0 is less than the minimum of 1"),
+        ("find_design_rowwise_single_u_tube", 9, "its rowwise layout is sized by borehole spacing"),
+    ],
+)
+def test_validation_checks_maximum_borehole_count(demo: str, count: float, message: str | None) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{demo}.json")
+    data["ground_heat_exchangers"]["ghe1"]["design"]["maximum_borehole_count"] = count
+
+    diagnostics = validate_input_data(data)
+
+    if message is None:
+        assert diagnostics == []
+    else:
+        assert message in diagnostics[0].message
+
+
+@pytest.mark.parametrize(
+    ("demo", "search_method", "maximums", "message"),
+    [
+        ("find_design_bi_rectangle_constrained_single_u_tube", None, {"maximum_borehole_spacing_x_m": 25}, "set both"),
+        ("find_design_bi_rectangle_constrained_single_u_tube", None, {"maximum_borehole_spacing_y_m": 25}, "set both"),
+        ("find_design_bi_rectangle_constrained_single_u_tube", None, {}, None),
+        *[
+            ("Network_Sizing_3GHE_6HP_BUPCRS", method, maximums, "cannot apply a maximum spacing")
+            for method in ("global_bupcrs", "global_bupcrs_br", "nelder_mead")
+            for maximums in (
+                {"maximum_borehole_spacing_x_m": 8, "maximum_borehole_spacing_y_m": 8},
+                {"maximum_borehole_spacing_x_m": 8},
+            )
+        ],
+        ("Network_Sizing_3GHE_6HP_BUPCRS", "global_bupcrs", {}, None),
+    ],
+)
+def test_validation_checks_constrained_maximum_spacings(
+    demo: str, search_method: str | None, maximums: dict, message: str | None
+) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{demo}.json")
+    if search_method is not None:
+        data["simulation_control"]["search_method"] = search_method
+    ghe = next(iter(data["ground_heat_exchangers"].values()))
+    layout = ghe["borefield_layout_constraints"]
+    for key in ("maximum_borehole_spacing_x_m", "maximum_borehole_spacing_y_m"):
+        layout.pop(key, None)
+    layout.update(maximums)
+
+    diagnostics = validate_input_data(data)
+
+    if message is None:
+        assert diagnostics == []
+    else:
+        assert message in diagnostics[0].message
+
+
+@pytest.mark.parametrize("demo", ["find_design_rowwise_single_u_tube", "Network_Sizing_3GHE_6HP_RowWise"])
+@pytest.mark.parametrize(
+    ("rotations", "message"),
+    [
+        ({"rotation_step_degrees": 0}, "0 is less than or equal to the minimum of 0"),
+        ({"rotation_step_degrees": -5}, "-5 is less than or equal to the minimum of 0"),
+        ({"minimum_rotation_degrees": 10, "maximum_rotation_degrees": 10}, "below its maximum_rotation_degrees"),
+        ({"minimum_rotation_degrees": 20, "maximum_rotation_degrees": -20}, "below its maximum_rotation_degrees"),
+        ({"minimum_rotation_degrees": -20, "maximum_rotation_degrees": 20, "rotation_step_degrees": 0.5}, None),
+    ],
+)
+def test_validation_requires_a_rotation_range_the_search_can_step_through(
+    demo: str, rotations: dict, message: str | None
+) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{demo}.json")
+    for ghe in data["ground_heat_exchangers"].values():
+        ghe["borefield_layout_constraints"].update(rotations)
+
+    diagnostics = validate_input_data(data)
+
+    if message is None:
+        assert diagnostics == []
+    else:
+        # A bound inside a layout variant is reported among the variant's suggestions.
+        texts = [text for diagnostic in diagnostics for text in (diagnostic.message, *diagnostic.suggestions)]
+        assert any(message in text for text in texts), diagnostics
+
+
+@pytest.mark.parametrize(("efficiency", "valid"), [(0, False), (-0.1, False), (0.01, True), (1, True)])
+def test_validation_requires_a_heat_pump_pump_efficiency_above_zero(efficiency: float, valid: bool) -> None:
+    data = load_input_file(
+        Path(__file__).parents[2] / "demos" / "BALTIMORE_simulate_1_pipe_3_ghe_6_bldg_district_HOURLY.json"
+    )
+    for heat_pump in data["heat_pumps"].values():
+        # Building pump power divides by this efficiency every hour.
+        heat_pump["pump_efficiency_fraction"] = efficiency
+
+    diagnostics = validate_input_data(data)
+
+    if valid:
+        assert diagnostics == []
+    else:
+        assert diagnostics[0].pointer.endswith("/pump_efficiency_fraction")
+        assert "less than or equal to the minimum of 0" in diagnostics[0].message
+
+
 def _first_ghe(data: dict) -> dict:
     return next(iter(data["ground_heat_exchangers"].values()))
 
@@ -312,11 +533,194 @@ def _fixed_rectangle(data: dict) -> dict:
     )
 
 
+DISTRICT_HOURLY = "BALTIMORE_simulate_1_pipe_3_ghe_6_bldg_district_HOURLY"
+
+
+@pytest.mark.parametrize(
+    ("demo", "change", "message"),
+    [
+        (
+            "find_design_near_square_single_u_tube",
+            lambda data: _first_ghe(data)["design"].update(minimum_active_borehole_length_m=0),
+            "less than or equal to the minimum of 0",
+        ),
+        (
+            "find_design_rowwise_single_u_tube",
+            lambda data: _first_ghe(data)["borefield_layout_constraints"].update(rotation_step_degrees=1e-30),
+            "too small to advance the row rotation",
+        ),
+        (
+            "find_design_near_square_single_u_tube",
+            lambda data: _first_ghe(data).update(design_volumetric_flow_rate_per_borehole_l_per_s=0),
+            "less than or equal to the minimum of 0",
+        ),
+        (
+            "find_design_near_square_single_u_tube",
+            lambda data: _first_ghe(data)["borefield_layout_constraints"].update(borehole_spacing_m=0),
+            "less than or equal to the minimum of 0",
+        ),
+        (
+            "find_design_rectangle_single_u_tube",
+            lambda data: _first_ghe(data)["borefield_layout_constraints"].update(minimum_borehole_spacing_m=0),
+            "less than or equal to the minimum of 0",
+        ),
+        (
+            "find_design_rectangle_single_u_tube",
+            lambda data: _first_ghe(data)["borefield_layout_constraints"].update(
+                minimum_borehole_spacing_m=9, maximum_borehole_spacing_m=3
+            ),
+            "minimum_borehole_spacing_m of 9 m, above its maximum_borehole_spacing_m of 3 m",
+        ),
+        (
+            "find_design_rowwise_single_u_tube",
+            lambda data: _first_ghe(data)["borefield_layout_constraints"].update(
+                minimum_borehole_spacing_m=30, maximum_borehole_spacing_m=20
+            ),
+            "above its maximum_borehole_spacing_m of 20 m",
+        ),
+        (
+            "find_design_bi_rectangle_single_u_tube",
+            lambda data: _first_ghe(data)["borefield_layout_constraints"].update(minimum_borehole_spacing_m=11),
+            "above its maximum_borehole_spacing_x_m of 10 m",
+        ),
+        (
+            "find_design_bi_rectangle_constrained_single_u_tube",
+            lambda data: _first_ghe(data)["borefield_layout_constraints"].update(maximum_borehole_spacing_y_m=4),
+            "above its maximum_borehole_spacing_y_m of 4 m",
+        ),
+        (DISTRICT_HOURLY, lambda data: _fixed_rectangle(data).update(borehole_count_x=0), "less than the minimum of 1"),
+        (
+            DISTRICT_HOURLY,
+            lambda data: _fixed_rectangle(data).update(borehole_spacing_y_m=0),
+            "requires borehole_spacing_y_m of at least the borehole radius",
+        ),
+        (
+            DISTRICT_HOURLY,
+            lambda data: next(iter(data["heat_pumps"].values())).update(design_mass_flow_rate_kg_per_s=0),
+            "less than or equal to the minimum of 0",
+        ),
+        (
+            DISTRICT_HOURLY,
+            lambda data: next(iter(data["heat_pumps"].values())).update(design_mass_flow_rate_kg_per_s=-1),
+            "less than or equal to the minimum of 0",
+        ),
+    ],
+)
+def test_validation_rejects_zero_sizes_flows_and_inverted_spacings(demo: str, change, message: str) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{demo}.json")
+    change(data)
+
+    diagnostics = validate_input_data(data)
+
+    # A bound inside a layout or borefield variant is reported among the variant's suggestions.
+    texts = [text for diagnostic in diagnostics for text in (diagnostic.message, *diagnostic.suggestions)]
+    assert any(message in text for text in texts), diagnostics
+
+
+@pytest.mark.parametrize("load_method", ["hourly", "hybrid"])
+@pytest.mark.parametrize(
+    ("limits", "message"),
+    [
+        (
+            {"minimum_curve_temperature_c": 30, "maximum_curve_temperature_c": 0},
+            "minimum curve temperature of 30 °C, above its maximum curve temperature of 0 °C.",
+        ),
+        # The omitted minimum defaults to 10 °C below the undisturbed ground temperature.
+        ({"maximum_curve_temperature_c": -40}, "An omitted minimum defaults to 10 °C below"),
+        ({"minimum_curve_temperature_c": 5, "maximum_curve_temperature_c": 5}, None),
+    ],
+)
+def test_validation_requires_ordered_heat_pump_curve_limits(
+    load_method: str, limits: dict, message: str | None
+) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{DISTRICT_HOURLY}.json")
+    data["simulation_control"]["load_method"] = load_method
+    heat_pump_id, heat_pump = next(iter(data["heat_pumps"].items()))
+    for key in ("minimum_curve_temperature_c", "maximum_curve_temperature_c"):
+        heat_pump["heating_performance"].pop(key, None)
+    heat_pump["heating_performance"].update(limits)
+
+    diagnostics = validate_input_data(data)
+
+    if message is None:
+        assert diagnostics == []
+    else:
+        assert diagnostics[0].message.startswith(f"Heat pump '{heat_pump_id}' has a heating_performance minimum")
+        assert message in diagnostics[0].message
+
+
+@pytest.mark.parametrize(
+    ("demo", "pipe", "message"),
+    [
+        (
+            "find_design_near_square_single_u_tube",
+            {"inner_diameter_m": 0.05, "outer_diameter_m": 0.065},
+            "a shank_spacing_m of 0.01856 m and two pipes of outer diameter 0.065 m span 0.1486 m, more than its "
+            "borehole diameter_m of 0.14 m",
+        ),
+        # Touching the borehole wall still fits.
+        ("find_design_near_square_single_u_tube", {"shank_spacing_m": 0.14 - 2 * 0.04216}, None),
+        (
+            "find_design_near_square_single_u_tube",
+            {"shank_spacing_m": 0.06},
+            "a shank_spacing_m of 0.06 m and two pipes of outer diameter 0.04216 m span 0.1443 m, more than its "
+            "borehole diameter_m of 0.14 m",
+        ),
+        (
+            "find_design_near_square_double_u_tube",
+            {"shank_spacing_m": 0.01},
+            "its four pipes of outer diameter 0.04216 m overlap at a shank_spacing_m of 0.01 m, below the 0.01746 m "
+            "they need",
+        ),
+        ("find_design_near_square_double_u_tube", {"shank_spacing_m": 0.0175}, None),
+        (
+            "find_design_near_square_coaxial",
+            {"outer_pipe_inner_diameter_m": 0.13, "outer_pipe_outer_diameter_m": 0.15},
+            "its outer_pipe_outer_diameter_m of 0.15 m exceeds its borehole diameter_m of 0.14 m",
+        ),
+    ],
+)
+def test_validation_requires_pipes_inside_the_borehole(demo: str, pipe: dict, message: str | None) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{demo}.json")
+    data["ground_heat_exchangers"]["ghe1"]["pipe"].update(pipe)
+
+    diagnostics = validate_input_data(data)
+
+    if message is None:
+        assert diagnostics == []
+    else:
+        assert diagnostics[0].message == f"GHE 'ghe1' pipe does not fit inside its borehole: {message}."
+
+
+@pytest.mark.parametrize("years", [10**400, 2**63])
+def test_validation_rejects_integers_beyond_64_bits(years: int) -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / f"{DISTRICT_HOURLY}.json")
+    # Each year becomes 8760 hourly array entries.
+    data["simulation_control"]["simulation_years"] = years
+
+    # The duration variants of simulation_control add a summary of their own after this diagnostic.
+    diagnostic = validate_input_data(data)[0]
+
+    assert diagnostic.pointer == "/simulation_control/simulation_years"
+    assert diagnostic.message.endswith("is not of type 'integer'")
+    assert "Use a whole number within the range of a 64-bit integer." in diagnostic.suggestions
+
+
 def test_validation_accepts_the_largest_64_bit_integer() -> None:
     data = load_input_file(Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json")
     data["ground_heat_exchangers"]["ghe1"]["design"]["maximum_borehole_count"] = 2**63 - 1
 
     assert validate_input_data(data) == []
+
+
+def test_validation_rejects_nonfinite_numbers_in_any_field() -> None:
+    data = load_input_file(Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json")
+    data["ground_heat_exchangers"]["ghe1"]["grout"]["thermal_conductivity_w_per_m_k"] = float("inf")
+
+    (diagnostic,) = validate_input_data(data)
+
+    assert diagnostic.pointer == "/ground_heat_exchangers/ghe1/grout/thermal_conductivity_w_per_m_k"
+    assert diagnostic.message == "inf is not of type 'number'"
 
 
 def test_validate_only_reports_an_integer_too_long_to_read(tmp_path: Path) -> None:

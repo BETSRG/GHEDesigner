@@ -8,18 +8,22 @@ import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
-from itertools import islice
+from itertools import islice, pairwise
 from math import isfinite
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from jsonschema import Draft7Validator, validators
 from jsonschema.exceptions import ValidationError
+from scipy.spatial import KDTree
 
 from ghedesigner.constants import (
+    DEG_TO_RAD,
     SIMULATION_CONSTANT_COP_COOLING_OFFSET,
     SIMULATION_CONSTANT_COP_HEATING_OFFSET,
 )
+from ghedesigner.ghe.domains import rectangular_borehole_counts
 from ghedesigner.heat_pump_fixed_cop import get_standalone_cop, validate_fixed_cop
 from ghedesigner.network import NetworkType, validate_network_data
 from ghedesigner.utilities import (
@@ -275,6 +279,195 @@ def _diagnostic_from_error(error: ValidationError, source: str = "schema") -> In
         suggestions=tuple(_suggest_fix(error)),
         source=source,
     )
+
+
+COAXIAL_DIAMETER_KEYS = (
+    "inner_pipe_inner_diameter_m",
+    "inner_pipe_outer_diameter_m",
+    "outer_pipe_inner_diameter_m",
+    "outer_pipe_outer_diameter_m",
+)
+
+
+def _validate_heat_pump_curve_limits(data: dict[str, Any]) -> None:
+    """Check that each performance curve's temperature limits, including their defaults, are in order."""
+    heat_pumps = data.get("heat_pumps", {})
+    if not heat_pumps:
+        return
+    ugt = data["soil"]["undisturbed_ground_temperature_c"]
+    for heat_pump_id, heat_pump in heat_pumps.items():
+        for mode in ("heating", "cooling"):
+            performance = heat_pump[f"{mode}_performance"]
+            # These defaults match HPmodel, which every run builds for the maps its buildings use.
+            minimum = performance.get("minimum_curve_temperature_c", ugt - SIMULATION_CONSTANT_COP_HEATING_OFFSET)
+            maximum = performance.get("maximum_curve_temperature_c", ugt + SIMULATION_CONSTANT_COP_COOLING_OFFSET)
+            if minimum <= maximum:
+                continue
+            defaults = ""
+            if not {"minimum_curve_temperature_c", "maximum_curve_temperature_c"} <= performance.keys():
+                defaults = (
+                    f" An omitted minimum defaults to {SIMULATION_CONSTANT_COP_HEATING_OFFSET:g} °C below the "
+                    f"undisturbed ground temperature, and an omitted maximum to "
+                    f"{SIMULATION_CONSTANT_COP_COOLING_OFFSET:g} °C above it."
+                )
+            raise ValueError(
+                f"Heat pump '{heat_pump_id}' has a {mode}_performance minimum curve temperature of {minimum:g} °C, "
+                f"above its maximum curve temperature of {maximum:g} °C.{defaults}"
+            )
+
+
+def pipe_fit_problem(pipe: dict[str, Any], borehole_diameter: float, outer_diameter: float | None = None) -> str | None:
+    """Describe how a pipe fails to fit inside its borehole, or return None if it fits.
+
+    U-tube pipe centers lie at half the outer-wall shank spacing plus a pipe radius from the borehole center, so the
+    pipes stay inside the borehole while the shank spacing plus two outer diameters is at most its diameter. The four
+    pipes of a double U-tube sit a quarter turn apart, so they overlap below a shank spacing of (sqrt(2) - 1) outer
+    diameters. outer_diameter replaces the pipe's own outer diameter, as a parametric study does.
+    """
+    if pipe["arrangement"] == "coaxial":
+        outer = pipe["outer_pipe_outer_diameter_m"]
+        if outer > borehole_diameter:
+            return (
+                f"its outer_pipe_outer_diameter_m of {outer} m exceeds its borehole diameter_m of {borehole_diameter} m"
+            )
+        return None
+    outer = pipe["outer_diameter_m"] if outer_diameter is None else outer_diameter
+    spacing = pipe["shank_spacing_m"]
+    # Add the radii in the same order used to place the pipe centers and check the outer walls.
+    span = (spacing + outer) + outer
+    if span > borehole_diameter:
+        return (
+            f"a shank_spacing_m of {spacing} m and two pipes of outer diameter {outer} m span {span:.4g} m, more than "
+            f"its borehole diameter_m of {borehole_diameter} m"
+        )
+    minimum_spacing = (np.sqrt(2) - 1) * outer
+    if pipe["arrangement"].startswith("double_u_tube") and spacing < minimum_spacing:
+        return (
+            f"its four pipes of outer diameter {outer} m overlap at a shank_spacing_m of {spacing} m, below the "
+            f"{minimum_spacing:.4g} m they need"
+        )
+    return None
+
+
+def _validate_fixed_borehole_spacing(name: str, field: dict, radius: float) -> None:
+    """Match the g-function solver's duplicate check without constructing a rectangular grid."""
+    if field["arrangement"] == "rectangle":
+        for axis in ("x", "y"):
+            spacing = field[f"borehole_spacing_{axis}_m"]
+            if field[f"borehole_count_{axis}"] > 1 and spacing < radius:
+                raise ValueError(
+                    f"GHE '{name}' requires borehole_spacing_{axis}_m of at least the borehole radius "
+                    f"({radius:g} m) when that axis has multiple boreholes."
+                )
+    else:
+        coordinates = [(p["x"], p["y"]) for p in field["borehole_coordinates_m"]]
+        if len(coordinates) > 1:
+            distances, neighbors = KDTree(coordinates).query(coordinates, k=2)
+            i = int(distances[:, 1].argmin())
+            if distances[i, 1] < radius:
+                pair = [coordinates[j] for j in neighbors[i]]
+                raise ValueError(
+                    f"GHE '{name}' has duplicate boreholes at {pair[0]} and {pair[1]}. "
+                    f"The distance between centers must be at least the borehole radius ({radius:g} m)."
+                )
+
+
+def validate_physical_limits(data: dict[str, Any]) -> None:
+    """Check the paired limits and pipe diameters whose order the schema cannot compare."""
+    _validate_heat_pump_curve_limits(data)
+    for name, ghe in data.get("ground_heat_exchangers", {}).items():
+        if "fixed_borefield" in ghe:
+            _validate_fixed_borehole_spacing(name, ghe["fixed_borefield"], ghe["borehole"]["diameter_m"] / 2)
+        pipe = ghe["pipe"]
+        if (problem := pipe_fit_problem(pipe, ghe["borehole"]["diameter_m"])) is not None:
+            raise ValueError(f"GHE '{name}' pipe does not fit inside its borehole: {problem}.")
+        if pipe["arrangement"] == "coaxial":
+            diameters = [pipe[key] for key in COAXIAL_DIAMETER_KEYS]
+            if any(smaller >= larger for smaller, larger in pairwise(diameters)):
+                found = ", ".join(f"{key} {pipe[key]} m" for key in COAXIAL_DIAMETER_KEYS)
+                raise ValueError(
+                    f"GHE '{name}' requires coaxial pipe diameters that increase from {COAXIAL_DIAMETER_KEYS[0]} to "
+                    f"{COAXIAL_DIAMETER_KEYS[-1]} (found {found})."
+                )
+        elif pipe["inner_diameter_m"] >= pipe["outer_diameter_m"]:
+            raise ValueError(
+                f"GHE '{name}' requires a pipe inner_diameter_m below its outer_diameter_m (found "
+                f"{pipe['inner_diameter_m']} m and {pipe['outer_diameter_m']} m)."
+            )
+        layout = ghe.get("borefield_layout_constraints", {})
+        if (
+            layout.get("method") == "rowwise"
+            and layout["minimum_rotation_degrees"] >= layout["maximum_rotation_degrees"]
+        ):
+            raise ValueError(
+                f"GHE '{name}' requires a minimum_rotation_degrees below its maximum_rotation_degrees (found "
+                f"{layout['minimum_rotation_degrees']} and {layout['maximum_rotation_degrees']} degrees), since the "
+                "search tries rotations from the minimum up to, but not including, the maximum."
+            )
+        if layout.get("method") == "rowwise":
+            start = layout["minimum_rotation_degrees"] * DEG_TO_RAD
+            stop = layout["maximum_rotation_degrees"] * DEG_TO_RAD
+            step = layout["rotation_step_degrees"] * DEG_TO_RAD
+            if start + step == start or stop - step == stop:
+                raise ValueError(f"GHE '{name}' rotation_step_degrees is too small to advance the row rotation.")
+        minimum_spacing = layout.get("minimum_borehole_spacing_m")
+        for key in ("maximum_borehole_spacing_m", *MAXIMUM_SPACING_KEYS):
+            if minimum_spacing is not None and key in layout and minimum_spacing > layout[key]:
+                raise ValueError(
+                    f"GHE '{name}' has a minimum_borehole_spacing_m of {minimum_spacing} m, above its {key} of "
+                    f"{layout[key]} m."
+                )
+        method = layout.get("method")
+        try:
+            if method == "rectangle":
+                rectangular_borehole_counts(
+                    max(layout["length_m"], layout["width_m"]), minimum_spacing, layout["maximum_borehole_spacing_m"]
+                )
+            elif method in ("bi_rectangle", "bi_zoned_rectangle"):
+                for dimension, maximum in zip(("length_m", "width_m"), MAXIMUM_SPACING_KEYS, strict=True):
+                    rectangular_borehole_counts(
+                        layout[dimension], minimum_spacing, layout[maximum], 3 if method == "bi_zoned_rectangle" else 2
+                    )
+        except ValueError as error:
+            raise ValueError(f"GHE '{name}': {error}") from error
+        given_maximums = [key for key in MAXIMUM_SPACING_KEYS if key in layout]
+        # District sizing rejects any maximum spacing, which a later check reports.
+        standalone = "network" not in data
+        if standalone and layout.get("method") == "bi_rectangle_constrained" and len(given_maximums) == 1:
+            (missing,) = set(MAXIMUM_SPACING_KEYS) - set(given_maximums)
+            raise ValueError(
+                f"GHE '{name}' sets {given_maximums[0]} without {missing}. A bi_rectangle_constrained layout applies "
+                "maximum spacings only as a pair, so set both or neither."
+            )
+        design = ghe.get("design")
+        if design is not None:
+            # A fixed field may define design alongside fixed_borefield, which a later check reports.
+            method = ghe.get("borefield_layout_constraints", {}).get("method")
+            if method == "rowwise" and "maximum_borehole_count" in design:
+                raise ValueError(
+                    f"GHE '{name}' sets design.maximum_borehole_count, but its rowwise layout is sized by borehole "
+                    "spacing and cannot apply a count. Remove maximum_borehole_count, or limit the spacing range."
+                )
+            minimum = design["minimum_active_borehole_length_m"]
+            maximum = design["maximum_active_borehole_length_m"]
+            if minimum > maximum:
+                raise ValueError(
+                    f"GHE '{name}' has a minimum_active_borehole_length_m of {minimum} m, above its "
+                    f"maximum_active_borehole_length_m of {maximum} m."
+                )
+            _validate_eft_limit_order(f"GHE '{name}' design", design)
+    for name, building in data.get("buildings", {}).items():
+        _validate_eft_limit_order(f"Building '{name}'", building)
+
+
+def _validate_eft_limit_order(label: str, limits: dict[str, Any]) -> None:
+    if all(key in limits for key in EFT_LIMIT_KEYS):
+        minimum, maximum = (limits[key] for key in EFT_LIMIT_KEYS)
+        if minimum >= maximum:
+            raise ValueError(
+                f"{label} has a minimum_entering_fluid_temperature_c of {minimum} °C, which must be below its "
+                f"maximum_entering_fluid_temperature_c of {maximum} °C."
+            )
 
 
 def validate_sizing_load_sources(data: dict[str, Any]) -> None:
@@ -554,6 +747,7 @@ def validate_input_data(instance: dict[str, Any]) -> list[InputDiagnostic]:
 
     try:
         validate_network_data(instance)
+        validate_physical_limits(instance)
         validate_sizing_load_sources(instance)
         validate_run_configuration(instance)
     except ValueError as error:
@@ -591,6 +785,7 @@ def validate_input_file(input_file_path: Path) -> None:
     if not errors:
         try:
             validate_network_data(instance)
+            validate_physical_limits(instance)
             validate_sizing_load_sources(instance)
             validate_run_configuration(instance)
             input_directory = input_file_path.resolve().parent
