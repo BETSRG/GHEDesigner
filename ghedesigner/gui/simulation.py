@@ -8,13 +8,15 @@ import sys
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ghedesigner.gui.log import LOGGER
+from ghedesigner.main import planned_output_paths
+from ghedesigner.utilities import PROTECTED_PATHS_ENV, iter_load_csv_sources, resolve_load_path
 
 SimulationCommandFactory = Callable[[Path, Path], Sequence[str]]
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
@@ -26,6 +28,10 @@ class SimulationBusyError(RuntimeError):
     """Raised when a simulation is already running in this GUI process."""
 
 
+class InputDirectoryRequiredError(ValueError):
+    """The editor needs the original JSON directory before this run can start."""
+
+
 def _timestamp() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -34,11 +40,48 @@ def _default_command(input_path: Path, output_directory: Path) -> Sequence[str]:
     return [sys.executable, "-m", "ghedesigner.main", str(input_path), str(output_directory)]
 
 
+def relative_load_csv_sources(document: dict[str, Any], *, include_unused: bool = False) -> Iterator[dict]:
+    """Yield relative load CSV sources the run reads, or every relative reference when include_unused is set."""
+    sources = iter_load_csv_sources(document, include_unused=include_unused)
+    return (source for _, _, source in sources if not resolve_load_path(source["file_path"]).is_absolute())
+
+
+def run_input_name(input_name: str | None) -> str:
+    """Return the name of a run's input copy, which names its network results."""
+    name = Path(input_name or "").name or "ghedesigner-input.json"
+    return name if name.lower().endswith(".json") else f"{name}.json"
+
+
+def requires_input_directory(document: dict[str, Any], input_name: str | None = None) -> bool:
+    """Return whether a run needs the directory of its input JSON to find relative load files.
+
+    The run reads some of them, or one it does not read shares a name with an output and may be the same file. Network
+    results are named after the input JSON, so without input_name any relative CSV the run does not read may share one.
+    """
+    if any(relative_load_csv_sources(document)):
+        return True
+    names = {
+        Path(source["file_path"]).name.casefold() for source in relative_load_csv_sources(document, include_unused=True)
+    }
+    if input_name is None and "network" in document and any(name.endswith(".csv") for name in names):
+        return True
+    output_paths = planned_output_paths(document, Path(input_name or "input.json"), Path()) or []
+    return any(path.name.casefold() in names for path in output_paths)
+
+
+def _existing_outputs(document: dict[str, Any], input_name: str, output_directory: Path) -> list[Path]:
+    """Return the files a run would write that already exist, including dangling links."""
+    output_paths = planned_output_paths(document, Path(input_name), output_directory) or []
+    return [path for path in output_paths if path.exists() or path.is_symlink()]
+
+
 @dataclass
 class SimulationJob:
     id: str
     output_directory: Path
     input_name: str
+    # Possible locations of the original input JSON, which the run copy cannot identify.
+    protected_paths: tuple[Path, ...] = ()
     status: str = "queued"
     output: str = ""
     error: str | None = None
@@ -77,29 +120,50 @@ class SimulationManager:
         document: dict[str, Any],
         output_directory: str,
         input_name: str = "ghedesigner-input.json",
+        input_directory: str | None = None,
     ) -> dict[str, Any]:
+        run_document = copy.deepcopy(document)
+        input_directory = (input_directory or "").strip()
+        base = Path(input_directory).expanduser().resolve() if input_directory else None
+        safe_name = run_input_name(input_name)
+        relative_sources = list(relative_load_csv_sources(run_document, include_unused=True))
+        if base is None and requires_input_directory(run_document, safe_name):
+            raise InputDirectoryRequiredError("Select the input JSON directory to resolve relative load CSV paths.")
+        if relative_sources and base is not None:
+            if not base.is_dir():
+                raise ValueError(f"Input JSON directory '{base}' does not exist or is not a directory.")
+            for source in relative_sources:
+                source["file_path"] = str(resolve_load_path(source["file_path"], base))
+
         output_path = Path(output_directory).expanduser().resolve()
         if output_path.exists() and not output_path.is_dir():
             raise ValueError("The output path exists and is not a directory.")
+        # A relative load file the run does not read may link to an existing output under another name, which only
+        # the input JSON directory reveals.
+        if base is None and relative_sources and _existing_outputs(run_document, safe_name, output_path):
+            raise InputDirectoryRequiredError(
+                "The output directory already holds files this run writes, and the input names load CSVs it does not "
+                "read by relative paths. Select the input JSON directory so the run can check that it does not "
+                "replace one of them, or choose an empty output directory."
+            )
         try:
             output_path.mkdir(parents=True, exist_ok=True)
         except OSError as error:
             raise ValueError(f"Unable to create the output directory: {error}") from error
 
-        safe_name = Path(input_name).name or "ghedesigner-input.json"
-        if not safe_name.lower().endswith(".json"):
-            safe_name += ".json"
+        # The run also refuses to replace any output that holds an input document, wherever the original input is.
+        protected_paths: tuple[Path, ...] = (base / safe_name,) if base is not None else ()
 
         with self._lock:
             if any(job.status in ACTIVE_STATUSES for job in self._jobs.values()):
                 raise SimulationBusyError("Another simulation is already running.")
-            job = SimulationJob(uuid.uuid4().hex, output_path, safe_name)
+            job = SimulationJob(uuid.uuid4().hex, output_path, safe_name, protected_paths)
             self._jobs[job.id] = job
             self._prune_jobs()
 
         worker = threading.Thread(
             target=self._run,
-            args=(job.id, copy.deepcopy(document)),
+            args=(job.id, run_document),
             name=f"simulation-{job.id[:8]}",
             daemon=True,
         )
@@ -173,7 +237,11 @@ class SimulationManager:
                     stderr=subprocess.STDOUT,
                     text=True,
                     bufsize=1,
-                    env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                    env={
+                        **os.environ,
+                        "PYTHONUNBUFFERED": "1",
+                        PROTECTED_PATHS_ENV: json.dumps([str(path) for path in job.protected_paths]),
+                    },
                 )
                 with self._lock:
                     job.process = process

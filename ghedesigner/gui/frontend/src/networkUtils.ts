@@ -129,3 +129,76 @@ export const updateCompactStations = (
 };
 
 export const allComponentIds = componentIds;
+
+export const renameComponent = (
+  document: InputDocument,
+  collectionKey: string,
+  oldId: string,
+  newId: string,
+): InputDocument => {
+  const next = deepClone(document);
+  const collection = next[collectionKey];
+  if (!isJsonObject(collection) || !Object.hasOwn(collection, oldId) || Object.hasOwn(collection, newId))
+    return document;
+  const renameKey = (entries: JsonObject) =>
+    Object.fromEntries(Object.entries(entries).map(([key, value]) => [key === oldId ? newId : key, value]));
+  next[collectionKey] = renameKey(collection);
+  const replaceId = (entry: JsonValue, key: string) => {
+    if (isJsonObject(entry) && entry[key] === oldId) entry[key] = newId;
+  };
+  if (collectionKey === "heat_pumps") {
+    for (const building of Object.values(next.buildings ?? {})) {
+      if (!isJsonObject(building)) continue;
+      for (const key of ["total_load_source", "heating_load_source", "cooling_load_source"]) {
+        replaceId(building[key], "heat_pump_id");
+      }
+    }
+    return next;
+  }
+
+  const network = next.network;
+  const segments = Array.isArray(network?.segments) ? network.segments.filter(isJsonObject) : [];
+  if (collectionKey === "horizontal_piping") {
+    const active = new Set(segments.map((segment) => segment.thermal_model_id));
+    const coupledIds = Object.entries(collection)
+      .filter(([id, pipe]) => active.has(id) && isJsonObject(pipe) && "coupled_to_id" in pipe)
+      .map(([id]) => id);
+    for (const pipe of Object.values(collection)) {
+      if (!isJsonObject(pipe) || typeof pipe.coupled_to_id !== "string") continue;
+      const ref = pipe.coupled_to_id;
+      if (ref === oldId) pipe.coupled_to_id = newId;
+      else if (!coupledIds.includes(ref)) {
+        // Resolve legacy mixed-case references before changing the set of model IDs.
+        const matches = coupledIds.filter((id) => id.toUpperCase() === ref.toUpperCase());
+        if (matches.length === 1) pipe.coupled_to_id = matches[0] === oldId ? newId : matches[0];
+      }
+    }
+    for (const segment of segments) replaceId(segment, "thermal_model_id");
+    return next;
+  }
+
+  if (Array.isArray(network?.stations)) {
+    for (const station of network.stations) replaceId(station, "component_id");
+  }
+  for (const segment of segments) {
+    replaceId(segment, "from_component_id");
+    replaceId(segment, "to_component_id");
+  }
+  if (collectionKey === "buildings" && isJsonObject(network?.component_pumps)) {
+    network.component_pumps = renameKey(network.component_pumps);
+  }
+  const study = next.parametric_study;
+  if (isJsonObject(study)) {
+    const renameInList = (item: JsonValue): JsonValue =>
+      Array.isArray(item) ? item.map(renameInList) : item === oldId ? newId : item;
+    if (Array.isArray(study.updated_topology))
+      study.updated_topology = study.updated_topology.map(renameInList);
+    if (
+      collectionKey === "ground_heat_exchangers" &&
+      Array.isArray(study.ground_heat_exchanger_ids_to_modify)
+    ) {
+      study.ground_heat_exchanger_ids_to_modify = study.ground_heat_exchanger_ids_to_modify.map(renameInList);
+    }
+  }
+  return next;
+};

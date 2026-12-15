@@ -21,7 +21,16 @@ export function ManualBorefieldField({ fieldPathId, formData, onChange, required
   const data = isJsonObject(formData) ? formData : {};
   const coordinates = boreholeCoordinates(data.borehole_coordinates_m);
   const activeLength = typeof data.active_borehole_length_m === "number" ? data.active_borehole_length_m : "";
+  const area = typeof data.borefield_plan_area_m2 === "number" ? data.borefield_plan_area_m2 : "";
   const idPrefix = fieldPathId.name ?? "manual-borefield";
+
+  const updateNumber = (key: string, input: HTMLInputElement) => {
+    const next = { ...data };
+    if (input.value === "") delete next[key];
+    else if (Number.isFinite(input.valueAsNumber)) next[key] = input.valueAsNumber;
+    else return;
+    onChange(next, fieldPathId.path);
+  };
 
   return (
     <fieldset className="boundary-field manual-borefield-field">
@@ -58,14 +67,18 @@ export function ManualBorefieldField({ fieldPathId, formData, onChange, required
             min={0}
             step="any"
             value={activeLength}
-            onChange={(event) => {
-              if (Number.isFinite(event.currentTarget.valueAsNumber)) {
-                onChange(
-                  { ...data, active_borehole_length_m: event.currentTarget.valueAsNumber },
-                  fieldPathId.path,
-                );
-              }
-            }}
+            onChange={(event) => updateNumber("active_borehole_length_m", event.currentTarget)}
+          />
+        </label>
+        <label htmlFor={`${idPrefix}-plan-area`}>
+          Borefield plan area (m²)
+          <input
+            id={`${idPrefix}-plan-area`}
+            type="number"
+            min={0}
+            step="any"
+            value={area}
+            onChange={(event) => updateNumber("borefield_plan_area_m2", event.currentTarget)}
           />
         </label>
       </div>

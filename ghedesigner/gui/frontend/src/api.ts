@@ -11,6 +11,8 @@ import type {
 
 type ClientLogLevel = "debug" | "info" | "warning" | "error";
 
+export class InputDirectoryRequired extends Error {}
+
 const clientLog = (level: ClientLogLevel, event: string, details: Record<string, unknown> = {}) => {
   const body = JSON.stringify({ level, event, details });
   try {
@@ -41,8 +43,9 @@ const jsonRequest = async <T,>(url: string, init: RequestInit = {}, timeoutMs = 
 
   try {
     const response = await fetch(url, { ...init, signal: controller.signal });
-    const payload = (await response.json()) as T & { error?: string };
+    const payload = (await response.json()) as T & { error?: string; requires_input_directory?: boolean };
     if (!response.ok) {
+      if (payload.requires_input_directory) throw new InputDirectoryRequired(payload.error);
       throw new Error(payload.error ?? `Request failed with status ${response.status}.`);
     }
     const durationMs = performance.now() - started;
@@ -91,8 +94,8 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path }),
     }),
-  validate: (document: InputDocument, signal?: AbortSignal) =>
-    jsonRequest<ValidationResult>("/api/validate", {
+  validate: (document: InputDocument, inputName: string, signal?: AbortSignal) =>
+    jsonRequest<ValidationResult>(`/api/validate?input_name=${encodeURIComponent(inputName)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(document),
@@ -105,11 +108,16 @@ export const api = {
       body: JSON.stringify(document),
       signal,
     }),
-  startSimulation: (document: InputDocument, outputDirectory: string, inputName: string) =>
+  startSimulation: (document: InputDocument, outputDirectory: string, inputName: string, inputDirectory?: string) =>
     jsonRequest<SimulationJob>("/api/simulations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ document, output_directory: outputDirectory, input_name: inputName }),
+      body: JSON.stringify({
+        document,
+        output_directory: outputDirectory,
+        input_name: inputName,
+        input_directory: inputDirectory,
+      }),
     }),
   simulationStatus: (jobId: string) =>
     jsonRequest<SimulationJob>(`/api/simulations/${encodeURIComponent(jobId)}`),

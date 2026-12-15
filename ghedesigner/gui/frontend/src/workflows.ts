@@ -75,8 +75,11 @@ export const copEvaluationTemperaturesRelevant = (document: InputDocument, mode:
 export const inferWorkflow = (document: InputDocument): WorkflowMode => {
   const ghes = gheEntries(document);
   const controls = document.simulation_control;
-  if (isJsonObject(document.network)) {
-    if (ghes.length > 0 && ghes.every((ghe) => isJsonObject(ghe.fixed_borefield))) return "district_simulation";
+  const hasNetwork = isJsonObject(document.network);
+  if (ghes.length > 0 && ghes.every((ghe) => isJsonObject(ghe.fixed_borefield))) {
+    return hasNetwork ? "district_simulation" : "g_function";
+  }
+  if (hasNetwork) {
     return document.simulation_control?.search_method === "simulation_only"
       ? "district_simulation"
       : "district_design";
@@ -85,7 +88,6 @@ export const inferWorkflow = (document: InputDocument): WorkflowMode => {
     return controls.search_method === "simulation_only" ? "district_simulation" : "district_design";
   }
   if (Object.keys(document.buildings ?? {}).length > 0) return "building_design";
-  if (ghes.length > 0 && ghes.every((ghe) => isJsonObject(ghe.fixed_borefield))) return "g_function";
   return "standalone_design";
 };
 
@@ -152,8 +154,16 @@ export const applyWorkflow = (source: InputDocument, mode: WorkflowMode): InputD
       "horizontal_piping",
       "source_sink_heat_exchangers",
       "heat_pumps",
+      "parametric_study",
     ]);
     for (const ghe of gheEntries(document)) delete ghe.circulation_pump;
+  }
+  // A GHE is either fixed or sized; drop the inputs the form hides so a run cannot use the other one.
+  const fixedFields = mode === "g_function" || mode === "district_simulation";
+  for (const ghe of gheEntries(document)) {
+    deleteKeys(ghe, fixedFields ? ["borefield_layout_constraints", "design"] : ["fixed_borefield"]);
+    // Only standalone sizing reads ground loads; other workflows reject or ignore them.
+    if (mode !== "standalone_design") delete ghe.loads;
   }
   if (mode === "standalone_design" || mode === "g_function") document.buildings = {};
   for (const building of buildingEntries(document)) {
@@ -168,6 +178,30 @@ export const applyWorkflow = (source: InputDocument, mode: WorkflowMode): InputD
   return document;
 };
 
+/** List the inputs that switching to a workflow removes, as paths such as "ground_heat_exchangers.ghe_1.loads". */
+export const workflowRemovals = (source: InputDocument, mode: WorkflowMode): string[] => {
+  const next = applyWorkflow(source, mode);
+  const removed: string[] = [];
+  // The workflow rewrites simulation_control from its own defaults and the duration.
+  for (const key of Object.keys(source)) {
+    if (key !== "simulation_control" && !(key in next)) removed.push(key);
+  }
+  for (const collection of ["ground_heat_exchangers", "buildings"] as const) {
+    const before = source[collection];
+    const after = next[collection];
+    if (!isJsonObject(before) || !isJsonObject(after)) continue;
+    for (const [name, entry] of Object.entries(before)) {
+      const kept = after[name];
+      if (!isJsonObject(kept)) {
+        removed.push(`${collection}.${name}`);
+      } else if (isJsonObject(entry)) {
+        for (const key of Object.keys(entry)) if (!(key in kept)) removed.push(`${collection}.${name}.${key}`);
+      }
+    }
+  }
+  return removed;
+};
+
 export const workflowSections = (document: InputDocument, mode: WorkflowMode): string[] => {
   const common = ["overview", "fluid", "soil"];
   if (mode === "g_function") return [...common, "ground_heat_exchangers", "review"];
@@ -177,7 +211,14 @@ export const workflowSections = (document: InputDocument, mode: WorkflowMode): s
   }
 
   const sections = [...common, "simulation_control"];
-  if (document.simulation_control?.constant_cop === false) sections.push("heat_pumps");
+  const hasHeatPumpMaps =
+    Object.keys(document.heat_pumps ?? {}).length > 0 ||
+    buildingEntries(document).some((building) =>
+      [building.total_load_source, building.heating_load_source, building.cooling_load_source].some(
+        (source) => isJsonObject(source) && typeof source.heat_pump_id === "string",
+      ),
+    );
+  if (document.simulation_control?.constant_cop === false || hasHeatPumpMaps) sections.push("heat_pumps");
   sections.push("buildings", "ground_heat_exchangers");
   if (
     document.simulation_control?.horizontal_simulation_considered === true ||
@@ -313,16 +354,26 @@ export const workflowDiagnostics = (document: InputDocument, mode: WorkflowMode)
       workflowDiagnostic("Choose and configure a district network topology.", "/network", "Network"),
     );
   }
-  if (mode.startsWith("district_") && buildingCount === 0) {
-    diagnostics.push(
-      workflowDiagnostic("A district workflow requires at least one building load component.", "/buildings", "Heat pump loads"),
-    );
-  }
-
+  // A district may have no buildings, such as fixed fields with a source/sink heat exchanger, and district sizing may
+  // keep some fields fixed. Server validation reports the cases a run cannot use, such as sizing without a building.
   const requiresPredesigned = mode === "g_function" || mode === "district_simulation";
   ghes.forEach((ghe, index) => {
     const isPredesigned = isJsonObject(ghe.fixed_borefield);
     const isSizable = isJsonObject(ghe.borefield_layout_constraints) && isJsonObject(ghe.design);
+    if (mode === "district_design") {
+      if (!isPredesigned && !isSizable) {
+        diagnostics.push(
+          workflowDiagnostic(
+            "District design requires geometric constraints and design limits, or a pre-designed borefield, for every GHE.",
+            "/ground_heat_exchangers",
+            `GHE ${index + 1}`,
+          ),
+        );
+      }
+      return;
+    }
+    // Standalone design computes the g-function of a pre-designed field beside the fields it sizes.
+    if (mode === "standalone_design" && isPredesigned) return;
     if (requiresPredesigned && !isPredesigned) {
       diagnostics.push(
         workflowDiagnostic(

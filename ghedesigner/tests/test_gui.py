@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
+from os.path import relpath
 from pathlib import Path
 
 import pytest
@@ -10,7 +12,9 @@ import pytest
 from ghedesigner.gui.file_picker import PathKind
 from ghedesigner.gui.log import LOGGER, configure_gui_logging
 from ghedesigner.gui.server import create_app
-from ghedesigner.validate import validate_input_data
+from ghedesigner.gui.simulation import relative_load_csv_sources, requires_input_directory
+from ghedesigner.utilities import get_loads, load_input_file
+from ghedesigner.validate import validate_input_data, validate_input_file
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEMOS_DIRECTORY = PROJECT_ROOT / "demos"
@@ -31,9 +35,9 @@ def _slow_simulation_command(_input_path: Path, _output_directory: Path) -> list
     return [sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)"]
 
 
-def _wait_for_job(client, job_id: str, terminal_statuses: set[str] | None = None) -> dict:
+def _wait_for_job(client, job_id: str, terminal_statuses: set[str] | None = None, timeout: float = 5) -> dict:
     terminal_statuses = terminal_statuses or {"completed", "failed", "cancelled"}
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         response = client.get(f"/api/simulations/{job_id}")
         assert response.status_code == 200
@@ -367,6 +371,272 @@ def test_gui_runs_simulation_without_blocking_request_thread(tmp_path: Path) -> 
     assert job["return_code"] == 0
     assert "fake run" in job["output"]
     assert (tmp_path / "output" / "result.txt").read_text() == "done"
+    app.extensions["ghedesigner_simulations"].shutdown()
+
+
+@pytest.mark.parametrize(
+    ("demo", "collection", "key"),
+    [
+        ("find_design_bi_rectangle_constrained_single_u_tube_loads_path.json", "ground_heat_exchangers", "loads"),
+        ("find_design_rectangle_single_u_tube_bldg_loads.json", "buildings", "total_load_source"),
+        ("simulate_1_pipe_1_ghe_1_bldg_district.json", "buildings", "heating_load_source"),
+    ],
+)
+def test_gui_resolves_relative_loads_in_run_copy(tmp_path: Path, demo: str, collection: str, key: str) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    document = _demo(demo)
+    component = next(iter(document[collection].values()))
+    component.setdefault(key, {"column_number": 0, "value_units": "W"})["file_path"] = "../loads.csv"
+    if "cooling_load_source" in component:
+        component["cooling_load_source"]["file_path"] = str(tmp_path / "cooling.csv")
+    staged = {}
+
+    def capture_input(input_path: Path, output_directory: Path) -> list[str]:
+        staged.update(json.loads(input_path.read_text()))
+        return _successful_simulation_command(input_path, output_directory)
+
+    client = create_app(simulation_command_factory=capture_input).test_client()
+    assert client.post("/api/validate", json=document).get_json()["requires_input_directory"]
+    request = {"document": document, "output_directory": str(tmp_path / "output")}
+    for base in (None, str(tmp_path / "missing")):
+        rejected = client.post("/api/simulations", json={**request, "input_directory": base})
+        assert rejected.status_code == 422
+        assert "input json directory" in rejected.get_json()["error"].lower()
+    assert not (tmp_path / "output").exists()
+
+    started = client.post("/api/simulations", json={**request, "input_directory": str(model_dir)})
+    assert started.status_code == 202
+    assert _wait_for_job(client, started.get_json()["id"])["status"] == "completed"
+    expected = json.loads(json.dumps(document))
+    next(iter(expected[collection].values()))[key]["file_path"] = str(tmp_path / "loads.csv")
+    assert staged == expected
+    assert not client.post("/api/validate", json=staged).get_json()["requires_input_directory"]
+
+
+def _set_unused_loads(document: dict, collection: str, file_path: str) -> None:
+    source = {"file_path": file_path, "column_number": 0, "value_units": "W"}
+    if collection == "buildings":
+        document["buildings"] = {"building1": {"total_load_source": source}}
+    else:
+        next(iter(document["ground_heat_exchangers"].values()))["loads"] = source
+
+
+@pytest.mark.parametrize("collection", ["ground_heat_exchangers", "buildings"])
+def test_gui_runs_fixed_field_without_resolving_unused_loads(tmp_path: Path, collection: str) -> None:
+    document = _demo("pre_designed_manual.json")
+    _set_unused_loads(document, collection, "loads.csv")
+    app = create_app()
+    client = app.test_client()
+    assert not client.post("/api/validate", json=document).get_json()["requires_input_directory"]
+
+    results = tmp_path / "results"
+    started = client.post("/api/simulations", json={"document": document, "output_directory": str(results)})
+    assert started.status_code == 202
+    job = _wait_for_job(client, started.get_json()["id"], timeout=120)
+    assert job["return_code"] == 0, job["output"]
+    assert (results / "Gfunction.csv").is_file()
+    app.extensions["ghedesigner_simulations"].shutdown()
+
+
+@pytest.mark.parametrize("collection", ["ground_heat_exchangers", "buildings"])
+def test_gui_protects_unused_load_file_named_like_an_output(tmp_path: Path, collection: str) -> None:
+    document = _demo("pre_designed_manual.json")
+    _set_unused_loads(document, collection, "results/Gfunction.csv")
+    project = tmp_path / "project"
+    loads = project / "results" / "Gfunction.csv"
+    loads.parent.mkdir(parents=True)
+    loads.write_text("original\n")
+    app = create_app()
+    client = app.test_client()
+    # The run does not read the file, but only the input JSON directory shows whether an output would replace it.
+    assert client.post("/api/validate", json=document).get_json()["requires_input_directory"]
+    request = {"document": document, "output_directory": str(loads.parent)}
+    rejected = client.post("/api/simulations", json=request)
+    assert rejected.status_code == 422
+    assert "input json directory" in rejected.get_json()["error"].lower()
+
+    started = client.post("/api/simulations", json={**request, "input_directory": str(project)})
+    assert started.status_code == 202
+    job = _wait_for_job(client, started.get_json()["id"], timeout=120)
+    assert job["return_code"] == 1
+    assert "would overwrite input file" in job["output"]
+    assert loads.read_text() == "original\n"
+    app.extensions["ghedesigner_simulations"].shutdown()
+
+
+@pytest.mark.parametrize("collection", ["ground_heat_exchangers", "buildings"])
+def test_gui_protects_unused_load_file_linked_to_an_output(tmp_path: Path, collection: str) -> None:
+    document = _demo("pre_designed_manual.json")
+    _set_unused_loads(document, collection, "loads.csv")
+    project = tmp_path / "project"
+    project.mkdir()
+    results = tmp_path / "results"
+    results.mkdir()
+    # The load file's name differs from the output's, so only the input JSON directory shows that they are one file.
+    target = results / "Gfunction.csv"
+    target.write_text("original\n")
+    (project / "loads.csv").symlink_to(target)
+    app = create_app()
+    client = app.test_client()
+    request = {"document": document, "output_directory": str(results), "input_name": "model.json"}
+
+    rejected = client.post("/api/simulations", json=request)
+    assert rejected.status_code == 422
+    assert "input json directory" in rejected.get_json()["error"].lower()
+    assert target.read_text() == "original\n"
+    assert rejected.get_json()["requires_input_directory"] is True
+
+    started = client.post("/api/simulations", json={**request, "input_directory": str(project)})
+    assert started.status_code == 202
+    job = _wait_for_job(client, started.get_json()["id"], timeout=120)
+    assert job["return_code"] == 1
+    assert "would overwrite input file" in job["output"]
+    assert target.read_text() == "original\n"
+
+    # An empty output directory holds nothing the run could replace.
+    started = client.post("/api/simulations", json={**request, "output_directory": str(tmp_path / "fresh")})
+    assert started.status_code == 202
+    job = _wait_for_job(client, started.get_json()["id"], timeout=120)
+    assert job["return_code"] == 0, job["output"]
+    app.extensions["ghedesigner_simulations"].shutdown()
+
+
+def test_network_results_named_after_input_may_share_an_unused_load_file_name() -> None:
+    document = _demo("simulate_1_pipe_1_ghe_1_bldg_district.json")
+    for building in document["buildings"].values():
+        for key in ("heating_load_source", "cooling_load_source", "total_load_source"):
+            if key in building:
+                building[key]["file_path"] = str(DEMOS_DIRECTORY / building[key]["file_path"])
+    _set_unused_loads(document, "ground_heat_exchangers", "district.csv")
+    assert not any(relative_load_csv_sources(document))
+    assert requires_input_directory(document)
+    assert requires_input_directory(document, "district.json")
+    assert not requires_input_directory(document, "other.json")
+
+
+@pytest.mark.parametrize(
+    ("query", "required"),
+    [
+        ("", True),
+        ("?input_name=district.json", True),
+        ("?input_name=district", True),
+        ("?input_name=other.json", False),
+    ],
+)
+def test_gui_validation_uses_input_name_to_find_unused_load_conflicts(query: str, required: bool) -> None:
+    document = _demo("simulate_1_pipe_1_ghe_1_bldg_district.json")
+    for building in document["buildings"].values():
+        for key in ("heating_load_source", "cooling_load_source", "total_load_source"):
+            if key in building:
+                building[key]["file_path"] = str(DEMOS_DIRECTORY / building[key]["file_path"])
+    # The run does not read this file, which only the network results of an input named district.json replace.
+    _set_unused_loads(document, "ground_heat_exchangers", "district.csv")
+    client = create_app().test_client()
+
+    result = client.post(f"/api/validate{query}", json=document).get_json()
+
+    assert result["valid"], result["diagnostics"]
+    assert result["requires_input_directory"] is required
+
+
+def test_home_relative_load_path_works_from_gui_run_directory(tmp_path: Path) -> None:
+    document = _demo("find_design_rectangle_single_u_tube_bldg_loads.json")
+    building = next(iter(document["buildings"].values()))
+    source = building["total_load_source"]
+    csv_path = DEMOS_DIRECTORY / source["file_path"]
+    source["file_path"] = str(Path("~") / relpath(csv_path, Path.home()))
+
+    def check_input(input_path: Path, output_directory: Path) -> list[str]:
+        validate_input_file(input_path)
+        run_source = next(iter(load_input_file(input_path)["buildings"].values()))["total_load_source"]
+        assert Path(run_source["file_path"]).samefile(csv_path)
+        assert len(get_loads("building", "total_load_source", run_source)) == 8760
+        return _successful_simulation_command(input_path, output_directory)
+
+    client = create_app(simulation_command_factory=check_input).test_client()
+    assert not client.post("/api/validate", json=document).get_json()["requires_input_directory"]
+    started = client.post("/api/simulations", json={"document": document, "output_directory": str(tmp_path)})
+    assert started.status_code == 202
+    assert _wait_for_job(client, started.get_json()["id"])["status"] == "completed"
+
+
+# A folder name may contain the platform's path-list separator, such as "project:site" on macOS.
+@pytest.mark.parametrize("folder", ["project", f"project{os.pathsep}site"])
+def test_gui_run_does_not_overwrite_original_input_json(tmp_path: Path, folder: str) -> None:
+    document_text = json.dumps(_demo("pre_designed_manual.json"))
+    directory = tmp_path / folder
+    directory.mkdir()
+    original = directory / "SimulationSummary.json"
+    original.write_text(document_text)
+    app = create_app()
+    client = app.test_client()
+
+    started = client.post(
+        "/api/simulations",
+        json={"document": json.loads(document_text), "output_directory": str(directory), "input_name": original.name},
+    )
+
+    assert started.status_code == 202
+    job = _wait_for_job(client, started.get_json()["id"], timeout=120)
+    assert job["return_code"] == 1
+    assert "would overwrite input file" in job["output"]
+    assert original.read_text() == document_text
+    assert not (directory / "Gfunction.csv").exists()
+    app.extensions["ghedesigner_simulations"].shutdown()
+
+
+# The GUI opens an input saved with a byte-order mark, since the browser drops the mark when it reads the file.
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_gui_run_does_not_overwrite_input_json_in_a_field_folder(tmp_path: Path, encoding: str) -> None:
+    document = _demo("pre_designed_manual.json")
+    (field,) = document["ground_heat_exchangers"].values()
+    document["ground_heat_exchangers"] = {"North": field, "South": field}
+    results = tmp_path / "results"
+    # Each field's results go in its own folder, where the user keeps the input.
+    original = results / "1-North" / "SimulationSummary.json"
+    original.parent.mkdir(parents=True)
+    original.write_text(json.dumps(document), encoding=encoding)
+    original_bytes = original.read_bytes()
+    app = create_app()
+    client = app.test_client()
+
+    started = client.post(
+        "/api/simulations",
+        json={"document": document, "output_directory": str(results), "input_name": original.name},
+    )
+
+    assert started.status_code == 202
+    job = _wait_for_job(client, started.get_json()["id"], timeout=120)
+    assert job["return_code"] == 1
+    assert "would overwrite input file 'SimulationSummary.json'" in job["output"]
+    assert original.read_bytes() == original_bytes
+    assert sorted(path.relative_to(results).as_posix() for path in results.rglob("*")) == [
+        "1-North",
+        "1-North/SimulationSummary.json",
+    ]
+    app.extensions["ghedesigner_simulations"].shutdown()
+
+
+def test_gui_repeats_run_whose_input_shares_an_output_name(tmp_path: Path) -> None:
+    document = _demo("pre_designed_manual.json")
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    original = inputs / "SimulationSummary.json"
+    original.write_text(json.dumps(document))
+    results = tmp_path / "results"
+    app = create_app()
+    client = app.test_client()
+    request = {"document": document, "output_directory": str(results), "input_name": original.name}
+
+    # Later runs replace the earlier run's summary, which is not the input.
+    for input_directory in (None, None, str(inputs)):
+        started = client.post("/api/simulations", json={**request, "input_directory": input_directory})
+        assert started.status_code == 202
+        job = _wait_for_job(client, started.get_json()["id"], timeout=120)
+        assert job["return_code"] == 0, job["output"]
+    assert json.loads(original.read_text()) == document
+    assert "schema_version" not in json.loads((results / original.name).read_text())
     app.extensions["ghedesigner_simulations"].shutdown()
 
 

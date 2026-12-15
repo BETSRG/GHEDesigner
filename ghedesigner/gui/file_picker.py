@@ -52,7 +52,7 @@ on run argv
     set initialDirectory to item 2 of argv
     activate
     if selectionKind is "directory" then
-        set selectedItem to choose folder with prompt "Choose an output directory" ¬
+        set selectedItem to choose folder with prompt "Choose a directory" ¬
             default location (POSIX file initialDirectory)
     else
         set selectedItem to choose file with prompt "Choose a load data file" ¬
@@ -80,7 +80,7 @@ def _run_zenity_chooser(kind: PathKind, initial_directory: str) -> str | None:
         raise PathChooserError("Could not find the Zenity path chooser.")
     command = [executable, "--file-selection", f"--filename={initial_directory}/"]
     if kind == "directory":
-        command.extend(["--directory", "--title=Choose an output directory"])
+        command.extend(["--directory", "--title=Choose a directory"])
     else:
         command.append("--title=Choose a load data file")
     result = subprocess.run(  # noqa: S603 - executable is resolved locally and no shell is used.

@@ -33,6 +33,7 @@ export interface Diagnostic {
 export interface ValidationResult {
   valid: boolean;
   diagnostics: Diagnostic[];
+  requires_input_directory: boolean;
   error?: string;
 }
 

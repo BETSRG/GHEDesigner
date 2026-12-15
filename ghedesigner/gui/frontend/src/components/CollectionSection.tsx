@@ -1,10 +1,11 @@
 import Form from "@rjsf/core";
 import type { RJSFSchema } from "@rjsf/utils";
 import { FilePlus2, Pencil, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../api";
 import guiDefaults from "../inputDefaults.schema-v3.json";
+import { renameComponent } from "../networkUtils";
 import {
   deduplicateVariantProperties,
   restrictVariantProperties,
@@ -44,6 +45,7 @@ export function CollectionSection({
   const collection = isJsonObject(document[property]) ? document[property] : {};
   const ids = useMemo(() => Object.keys(collection).sort(), [collection]);
   const [selected, setSelected] = useState<string | null>(() => ids[0] ?? null);
+  const editor = useRef<HTMLDivElement>(null);
   const selectedValue = selected && isJsonObject(collection[selected]) ? collection[selected] : null;
   const [formData, setFormData] = useState<JsonObject>(() => deepClone(selectedValue ?? {}));
   const manualPreDesigned =
@@ -73,28 +75,9 @@ export function CollectionSection({
             Object.entries(sourceSchema.properties).filter(([key]) => allowedProperties.includes(key)),
           )
         : sourceSchema.properties;
-    const workflowAnyOf =
-      property === "buildings" && workflow === "building_design"
-        ? (sourceSchema.anyOf ?? [])
-            .filter((option) => {
-              if (!isJsonObject(option) || !Array.isArray(option.required)) return false;
-              const required = new Set(option.required);
-              return required.has("total_load_source") ||
-                (required.has("heating_load_source") && required.has("cooling_load_source"));
-            })
-            .map((option) => {
-              if (!isJsonObject(option) || !Array.isArray(option.required)) return option;
-              return {
-                ...option,
-                title: option.required.includes("total_load_source")
-                  ? "Combined Building Load"
-                  : "Separate Heating and Cooling Loads",
-              };
-            })
-        : sourceSchema.anyOf;
     const relevantAnyOf = allowedProperties
-      ? restrictVariantProperties(workflowAnyOf, allowedProperties)
-      : workflowAnyOf;
+      ? restrictVariantProperties(sourceSchema.anyOf, allowedProperties)
+      : sourceSchema.anyOf;
     const selectedAnyOf = relevantAnyOf?.length === 1 && isJsonObject(relevantAnyOf[0]) ? relevantAnyOf[0] : undefined;
     const selectedAnyOfRequired =
       selectedAnyOf && Array.isArray(selectedAnyOf.required)
@@ -154,7 +137,7 @@ export function CollectionSection({
       }
     }
     return displaySchema;
-  }, [allowedProperties, manualPreDesigned, property, rootSchema, workflow]);
+  }, [allowedProperties, manualPreDesigned, property, rootSchema]);
 
   const itemUiSchema = useMemo(() => {
     const numericSeries = { "ui:field": "compactNumberArray" };
@@ -237,9 +220,7 @@ export function CollectionSection({
       window.alert(`Component '${id}' already exists in this section.`);
       return;
     }
-    const next = { ...collection, [id]: collection[selected] };
-    delete next[selected];
-    updateCollection(next);
+    onChange(renameComponent(document, property, selected, id));
     setSelected(id);
     api.clientLog("info", "component_renamed", { section: property, from: selected, to: id });
   };
@@ -302,7 +283,7 @@ export function CollectionSection({
               </div>
               <p className="collection-help">Every schema entry is available as a labeled field. Changes are staged until applied.</p>
               {itemSchema ? (
-              <div className="schema-form component-schema-form">
+              <div className="schema-form component-schema-form" ref={editor}>
                 {property === "buildings" && (
                   <label className="building-load-mode-label" htmlFor="root__XxxOf">
                     Load Input Format
@@ -340,6 +321,11 @@ export function CollectionSection({
                       type="button"
                       className="button primary"
                       onClick={() => {
+                        const invalid = editor.current?.querySelector<HTMLTextAreaElement>('.compact-array-field textarea[aria-invalid="true"]');
+                        if (invalid) {
+                          invalid.focus();
+                          return;
+                        }
                         const merged = deepClone(selectedValue);
                         if (allowedProperties) {
                           for (const key of allowedProperties) delete merged[key];

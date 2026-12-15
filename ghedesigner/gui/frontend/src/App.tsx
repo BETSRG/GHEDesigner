@@ -46,6 +46,7 @@ import {
   soilFields,
   workflowDefinition,
   workflowDiagnostics,
+  workflowRemovals,
   workflowSections,
 } from "./workflows";
 
@@ -155,6 +156,8 @@ function App() {
   const [examples, setExamples] = useState<ExampleSummary[]>([]);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
   const [validating, setValidating] = useState(true);
+  const [requiresInputDirectory, setRequiresInputDirectory] = useState(false);
+  const [inputDirectory, setInputDirectory] = useState("");
   const [section, setSection] = useState<string>("overview");
   const [examplesOpen, setExamplesOpen] = useState(false);
   const [openingExample, setOpeningExample] = useState<string | null>(null);
@@ -214,11 +217,12 @@ function App() {
       setValidating(true);
       const started = performance.now();
       api
-        .validate(history.document, controller.signal)
+        .validate(history.document, fileName, controller.signal)
         .then((result) => {
           if (sequence !== validationSequence.current) return;
           const modeDiagnostics = workflowDiagnostics(history.document, workflow);
           setDiagnostics([...result.diagnostics, ...modeDiagnostics]);
+          setRequiresInputDirectory(result.requires_input_directory);
           api.clientLog("debug", "validation_applied", {
             durationMs: performance.now() - started,
             diagnostics: result.diagnostics.length + modeDiagnostics.length,
@@ -249,7 +253,7 @@ function App() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [documentSnapshot, history.document, workflow]);
+  }, [documentSnapshot, fileName, history.document, workflow]);
 
   useEffect(() => {
     api.clientLog("debug", "section_opened", { section });
@@ -271,6 +275,7 @@ function App() {
       history.reset(document);
       setFileName(name);
       setFileHandle(handle);
+      setInputDirectory("");
       setSavedSnapshot(JSON.stringify(document));
       setStatus(`Opened ${name}`);
       setWorkflow(inferWorkflow(document));
@@ -375,14 +380,13 @@ function App() {
 
   const changeWorkflow = (nextWorkflow: WorkflowMode) => {
     if (nextWorkflow === workflow) return;
-    const leavingDistrict = workflow.startsWith("district_") && !nextWorkflow.startsWith("district_");
-    const dropsBuildings =
-      (nextWorkflow === "standalone_design" || nextWorkflow === "g_function") &&
-      Object.keys(history.document.buildings ?? {}).length > 0;
+    const removals = workflowRemovals(history.document, nextWorkflow);
+    const listed = removals.slice(0, 8).join("\n");
+    const more = removals.length > 8 ? `\nand ${removals.length - 8} more` : "";
     if (
-      (leavingDistrict || dropsBuildings) &&
+      removals.length > 0 &&
       !window.confirm(
-        `Switch to ${workflowDefinition(nextWorkflow).label}? Components that are not used by that workflow will be removed from the input. You can undo this change.`,
+        `Switch to ${workflowDefinition(nextWorkflow).label}? These inputs are not used by that workflow and will be removed:\n\n${listed}${more}\n\nYou can undo this change.`,
       )
     ) return;
     history.update((document) => applyWorkflow(document, nextWorkflow));
@@ -414,7 +418,7 @@ function App() {
   const exportValidated = async () => {
     setValidating(true);
     try {
-      const result = await api.validate(history.document);
+      const result = await api.validate(history.document, fileName);
       const modeDiagnostics = workflowDiagnostics(history.document, workflow);
       const allDiagnostics = [...result.diagnostics, ...modeDiagnostics];
       setDiagnostics(allDiagnostics);
@@ -460,6 +464,9 @@ function App() {
           diagnostics={diagnostics}
           validating={validating}
           fileName={fileName}
+          requiresInputDirectory={requiresInputDirectory}
+          inputDirectory={inputDirectory}
+          onInputDirectoryChange={setInputDirectory}
           onStatusChange={setStatus}
         />
       );
@@ -574,7 +581,10 @@ function App() {
       );
     }
     return null;
-  }, [schema, section, history.document, history.update, diagnostics, validating, fileName, workflow, applyAndAdvance]);
+  }, [
+    schema, section, history.document, history.update, diagnostics, validating, fileName,
+    requiresInputDirectory, inputDirectory, workflow, applyAndAdvance,
+  ]);
 
   if (fatalError) {
     return (
