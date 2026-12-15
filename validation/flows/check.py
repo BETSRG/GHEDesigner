@@ -1,7 +1,8 @@
 """Run the flow-balance cases in increasing order of system complexity."""
 
 import io
-from contextlib import redirect_stdout
+from collections import deque
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -43,22 +44,30 @@ def check_building(building, system, data, dt, flow, graph_pump, report):
     ground_temp = data["soil"]["undisturbed_ground_temperature_c"]
     total_power = np.zeros_like(dt)
     local_pump = np.zeros_like(dt)
+    requested_flow = np.zeros_like(dt)
     for mode, load in [("heating", building.htg_vals), ("cooling", building.clg_vals)]:
+        np.testing.assert_allclose(report[f"{building.name}: {mode.title()} Load [W]"], load, atol=CSV_ROUNDING, rtol=0)
         # All cases here supply separate modes, either as inline values or by named CSV column.
         source = settings.get(f"{mode}_load_source", {})
         if "file_path" in source:
             hours = pd.read_csv(source["file_path"], usecols=[source["column_name"]])[source["column_name"]]
         else:
             hours = source.get("heat_transfer_rate_values_w", np.zeros(HOURS_IN_YEAR))
-        np.testing.assert_allclose(load @ dt, np.sum(hours), rtol=1e-8, atol=1e-6)
-        if len(dt) == HOURS_IN_YEAR:
-            np.testing.assert_allclose(load, hours, rtol=0, atol=1e-8)
+        # Split intervals at year boundaries so each repeated year's delivered energy is checked separately.
+        for year in range(system.sim_years):
+            start = year * HOURS_IN_YEAR
+            boundaries = np.clip(system.time_array, start, start + HOURS_IN_YEAR)
+            np.testing.assert_allclose(load @ np.diff(boundaries), np.sum(hours), rtol=1e-8, atol=1e-6)
+        if system.load_method != "hybrid":
+            np.testing.assert_allclose(load, np.tile(hours, system.sim_years), rtol=0, atol=1e-8)
 
         heating = mode == "heating"
         power = np.zeros_like(dt)
+        mode_flow = np.zeros_like(dt)
         hydraulics = source
         if "heat_pump_cop" in source:
             power = load / source["heat_pump_cop"]
+            mode_flow = load / (system.fluid.cp * 10)  # Rated 10 K operating temperature difference.
         elif "heat_pump_id" in source:
             hydraulics = data["heat_pumps"][source["heat_pump_id"]]
             performance = hydraulics[f"{mode}_performance"]
@@ -67,17 +76,29 @@ def check_building(building, system, data, dt, flow, graph_pump, report):
             if data["simulation_control"]["constant_cop"]:
                 offset = -10 if heating else 15
                 temp = settings.get(f"{mode}_cop_evaluation_temperature_c", ground_temp + 0.9 * offset)
-            temp = np.clip(
-                temp,
+            limits = (
                 performance.get("minimum_curve_temperature_c", ground_temp - 10),
                 performance.get("maximum_curve_temperature_c", ground_temp + 15),
             )
+            temp = np.clip(temp, *limits)
             ratio = (
                 curve["quadratic_coefficient_per_c_squared"] * temp**2
                 + curve["linear_coefficient_per_c"] * temp
                 + curve["constant_coefficient"]
             )
             power = load * (1 - ratio if heating else ratio - 1)
+            control_temp = np.clip(np.r_[ground_temp, building.t_in[:-1]], *limits)
+            curve = performance["capacity_curve"]
+            capacity = (
+                curve["quadratic_coefficient_w_per_c_squared"] * control_temp**2
+                + curve["linear_coefficient_w_per_c"] * control_temp
+                + curve["constant_coefficient_w"]
+            )
+            mode_flow = hydraulics["design_mass_flow_rate_kg_per_s"] * load / capacity
+        requested_flow = np.maximum(mode_flow, requested_flow)
+        np.testing.assert_allclose(
+            building.m_flow_htg if heating else building.m_flow_clg, mode_flow, rtol=0, atol=1e-9
+        )
         total_power += power
         np.testing.assert_allclose(
             report[f"{building.name}: {mode.title()} Heat Pump Power [W]"], power, atol=CSV_ROUNDING, rtol=0
@@ -92,6 +113,7 @@ def check_building(building, system, data, dt, flow, graph_pump, report):
                 / (system.fluid.rho * hydraulics["pump_efficiency_fraction"])
             )
 
+    np.testing.assert_allclose(abs(flow), requested_flow, atol=1e-9, rtol=0)
     pump = local_pump if system.network_type == "one_pipe" else graph_pump
     gain = building.clg_vals - building.htg_vals + total_power
     for quantity, values in [
@@ -124,22 +146,13 @@ def check_field(ghe, system, data, flow, report):
     return gain
 
 
-def validate_case(label, demo, *, fixed_cycle=False, hybrid=False):
-    path = DEMOS / f"{demo}.json"
-    data = load_input_file(path)
-    if fixed_cycle:
-        data["buildings"]["building1"].update(four_hour_cycle())
-        data["simulation_control"]["constant_cop"] = True
-    if hybrid:
-        data["simulation_control"]["load_method"] = "hybrid"
-    diagnostics = validate_input_data(data)
-    if diagnostics:
-        raise ValueError(diagnostics)
-    system = GHEHPSystem(path, initialization_dict=data)
+@contextmanager
+def record_flows(system):
     graph = system.network_graph
     branches = list(graph.branches.values())
-    flows = {branch.id: [] for branch in branches}
-    pump_power = {branch.id: [] for branch in branches if branch.pump_id}
+    # Keep the selected sizing pass when several candidates use the same network.
+    flows = {branch.id: deque(maxlen=system.num_timesteps) for branch in branches}
+    pump_power = {branch.id: deque(maxlen=system.num_timesteps) for branch in branches if branch.pump_id}
     solve = graph.solve_hydraulics
 
     def record_hydraulics(**kwargs):
@@ -154,22 +167,22 @@ def validate_case(label, demo, *, fixed_cycle=False, hybrid=False):
         return result
 
     with patch.object(graph, "solve_hydraulics", record_hydraulics):
-        system.size_and_simulate()
-    with TemporaryDirectory() as directory:
-        output = Path(directory) / "timeseries.csv"
-        system.create_output(output)
-        report = pd.read_csv(output)
+        yield flows, pump_power
+
+
+def check_solution(label, system, data, flows, pump_power, report):
+    graph = system.network_graph
     np.testing.assert_array_equal(np.isfinite(report.select_dtypes("number")).all().all(), True)
 
     dt = np.diff(system.time_array)
     np.testing.assert_array_less(0, dt)
-    np.testing.assert_allclose(dt.sum(), HOURS_IN_YEAR, atol=1e-8, rtol=0)
+    np.testing.assert_allclose(dt.sum(), HOURS_IN_YEAR * system.sim_years, atol=1e-8, rtol=0)
     np.testing.assert_allclose(report["Simulation: Elapsed Time [h]"], system.time_array[1:], atol=CSV_ROUNDING, rtol=0)
     mass_residual = {node: np.zeros_like(dt) for node in graph.nodes}
     heat_residual = np.zeros_like(dt)
     worst_heat = 0.0
     electricity = np.zeros_like(dt)
-    for branch in branches:
+    for branch in graph.branches.values():
         flow = np.asarray(flows[branch.id])
         mass_residual[branch.node_a] -= flow
         mass_residual[branch.node_b] += flow
@@ -228,10 +241,30 @@ def validate_case(label, demo, *, fixed_cycle=False, hybrid=False):
     np.testing.assert_array_less(0, reported_dt)
     integral = float(np.dot(electricity, reported_dt))
     energy_error = abs(system.get_total_energy_consumption() - integral)
-    power_rounding_wh = HOURS_IN_YEAR * (len(system.buildings) + 1) * CSV_ROUNDING
+    power_rounding_wh = dt.sum() * (len(system.buildings) + 1) * CSV_ROUNDING
     time_rounding_wh = np.dot(abs(electricity), abs(reported_dt - dt))
     np.testing.assert_allclose(energy_error, 0, atol=power_rounding_wh + time_rounding_wh, rtol=0)
     return len(dt), worst_mass, worst_heat, integral / 1000, energy_error
+
+
+def validate_case(label, demo, *, fixed_cycle=False, hybrid=False):
+    path = DEMOS / f"{demo}.json"
+    data = load_input_file(path)
+    if fixed_cycle:
+        data["buildings"]["building1"].update(four_hour_cycle())
+        data["simulation_control"]["constant_cop"] = True
+    if hybrid:
+        data["simulation_control"]["load_method"] = "hybrid"
+    diagnostics = validate_input_data(data)
+    if diagnostics:
+        raise ValueError(diagnostics)
+    system = GHEHPSystem(path, initialization_dict=data)
+    with record_flows(system) as (flows, pump_power):
+        system.size_and_simulate()
+    with TemporaryDirectory() as directory:
+        output = Path(directory) / "timeseries.csv"
+        system.create_output(output)
+        return check_solution(label, system, data, flows, pump_power, pd.read_csv(output))
 
 
 if __name__ == "__main__":

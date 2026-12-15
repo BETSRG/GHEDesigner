@@ -8,6 +8,8 @@ uv run python validation/flows/check.py
 
 The script starts with a four-hour hand calculation. It then runs six district cases through the hydraulic solver, thermal solver and public CSV writer. Each covers 8,760 hours. The script reads hourly loads directly from the case inputs, observes each hydraulic solution and reads the generated reports from a temporary directory. It stops on the first failed balance.
 
+The next checks compare hourly and aggregated load histories, replay two district sizing decisions and reconcile all ten cases in the two example parametric studies. [Load aggregation, district sizing and parametric studies](aggregation-and-sizing.md)
+
 ## Start with one heat pump
 
 Repeat the following cycle 2,190 times. Heating COP is 4 and cooling COP is 3. Positive ground heat transfer denotes extraction.
