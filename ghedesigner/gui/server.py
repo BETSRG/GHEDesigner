@@ -19,8 +19,16 @@ from ghedesigner.gui.file_picker import (
     open_directory,
 )
 from ghedesigner.gui.log import LOGGER
-from ghedesigner.gui.simulation import SimulationBusyError, SimulationCommandFactory, SimulationManager
+from ghedesigner.gui.simulation import (
+    InputDirectoryRequiredError,
+    SimulationBusyError,
+    SimulationCommandFactory,
+    SimulationManager,
+    requires_input_directory,
+    run_input_name,
+)
 from ghedesigner.network import compile_network, component_type_map
+from ghedesigner.utilities import resolve_load_path
 from ghedesigner.validate import load_input_schema, validate_input_data
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -50,9 +58,8 @@ def _resolve_example_file_paths(value: Any, base_directory: Path) -> int:
     if isinstance(value, dict):
         for name, child in value.items():
             if name == "file_path" and isinstance(child, str):
-                path = Path(child).expanduser()
-                if not path.is_absolute():
-                    value[name] = str((base_directory / path).resolve())
+                if not Path(child).is_absolute():
+                    value[name] = str(resolve_load_path(child, base_directory))
                     resolved_count += 1
             else:
                 resolved_count += _resolve_example_file_paths(child, base_directory)
@@ -285,7 +292,7 @@ def create_app(
     def examples() -> Response:
         items = []
         for name, path in _example_paths().items():
-            document = json.loads(path.read_text())
+            document = json.loads(path.read_text(encoding="utf-8-sig"))
             items.append(
                 {
                     "name": name,
@@ -302,7 +309,7 @@ def create_app(
         path = _example_paths().get(name)
         if path is None:
             return jsonify({"error": "Unknown example."}), 404
-        document = json.loads(path.read_text())
+        document = json.loads(path.read_text(encoding="utf-8-sig"))
         resolved_paths = _resolve_example_file_paths(document, path.parent)
         LOGGER.info(
             "example_loaded name=%s resolved_paths=%s %s",
@@ -321,7 +328,16 @@ def create_app(
         LOGGER.debug("validation_started %s", _document_summary(document))
         diagnostics = [diagnostic.as_dict() for diagnostic in validate_input_data(document)]
         LOGGER.info("validation_finished diagnostics=%s %s", len(diagnostics), _document_summary(document))
-        return jsonify({"valid": not diagnostics, "diagnostics": diagnostics})
+        # Network results are named after the input JSON, so only its name shows which load files they may replace.
+        input_name = request.args.get("input_name")
+        input_name = run_input_name(input_name) if input_name else None
+        return jsonify(
+            {
+                "valid": not diagnostics,
+                "diagnostics": diagnostics,
+                "requires_input_directory": not diagnostics and requires_input_directory(document, input_name),
+            }
+        )
 
     @app.post("/api/compile-network")
     def network_preview() -> Response:
@@ -340,20 +356,25 @@ def create_app(
         document = body.get("document")
         output_directory = body.get("output_directory")
         input_name = body.get("input_name", "ghedesigner-input.json")
+        input_directory = body.get("input_directory")
         if not isinstance(document, dict):
             return jsonify({"error": "The document must be a JSON object."}), 400
         if not isinstance(output_directory, str) or not output_directory.strip():
             return jsonify({"error": "An output directory is required."}), 400
         if not isinstance(input_name, str):
             return jsonify({"error": "The input name must be a string."}), 400
+        if input_directory is not None and not isinstance(input_directory, str):
+            return jsonify({"error": "The input directory must be a string."}), 400
 
         diagnostics = [diagnostic.as_dict() for diagnostic in validate_input_data(document)]
         if diagnostics:
             return jsonify({"error": "Resolve input diagnostics before running.", "diagnostics": diagnostics}), 422
         try:
-            job = simulation_manager.start(document, output_directory.strip(), input_name)
+            job = simulation_manager.start(document, output_directory.strip(), input_name, input_directory)
         except SimulationBusyError as error:
             return jsonify({"error": str(error)}), 409
+        except InputDirectoryRequiredError as error:
+            return jsonify({"error": str(error), "requires_input_directory": True}), 422
         except ValueError as error:
             return jsonify({"error": str(error)}), 422
         return jsonify(job), 202

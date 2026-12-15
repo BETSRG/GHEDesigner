@@ -1,4 +1,5 @@
 import csv
+import json
 from copy import deepcopy
 from itertools import chain, product
 from pathlib import Path
@@ -6,8 +7,9 @@ from typing import Any
 
 import numpy as np
 
-from ghedesigner.district_system import GHEHPSystem
+from ghedesigner.district_system import DesignUnmetError, GHEHPSystem, design_unmet_fields_message
 from ghedesigner.enums import ParametricStudyParameters
+from ghedesigner.network import apply_topology_update
 from ghedesigner.output import columns as csv_columns
 from ghedesigner.utilities import load_input_file
 
@@ -55,15 +57,21 @@ def _format_study_input_values(parameters: dict[ParametricStudyParameters, Any])
     values: list[str] = []
     for parameter, value in parameters.items():
         if parameter == ParametricStudyParameters.UPDATED_TOPOLOGY:
-            if value is None:
-                values.append("None")
-            else:
-                values.append(" | ".join("_".join(update) for update in value))
+            values.append(json.dumps(value, separators=(",", ":")))
         elif parameter == ParametricStudyParameters.PIPE_SIZES:
-            values.extend(str(diameter) for diameter in value)
+            values.extend("" if diameter is None else str(diameter) for diameter in value)
         else:
             values.append(str(value))
     return values
+
+
+def best_design_output_paths(output_directory: Path, *, sized: bool) -> list[Path]:
+    paths = [output_directory / "minimum_system_simulation.csv"]
+    if sized:
+        paths.extend(
+            [output_directory / "minimum_system_search.csv", output_directory / "minimum_system_coordinates.json"]
+        )
+    return paths
 
 
 class SystemParametricStudySupervisor:
@@ -72,23 +80,24 @@ class SystemParametricStudySupervisor:
         json_data = load_input_file(f_path_json)
         self.initial_dict = json_data
 
-        # Get original system data
-        building_keys = list(json_data["buildings"])
+        # Get original system data; a network of fixed fields may have no buildings.
+        buildings = json_data.get("buildings", {})
+        building_keys = list(buildings)
         parametric_dict = self.initial_dict.pop("parametric_study")
         self.system_dict = deepcopy(json_data)
         ghe_keys = parametric_dict["ground_heat_exchanger_ids_to_modify"]
-        original_pipe_inner_diameter = json_data["ground_heat_exchangers"][ghe_keys[0]]["pipe"]["inner_diameter_m"]
-        original_pipe_outer_diameter = json_data["ground_heat_exchangers"][ghe_keys[0]]["pipe"]["outer_diameter_m"]
+        # Coaxial pipes have no U-tube diameters; their study rows leave the pipe-size cells blank.
+        original_pipe = json_data["ground_heat_exchangers"][ghe_keys[0]]["pipe"]
+        original_pipe_inner_diameter = original_pipe.get("inner_diameter_m")
+        original_pipe_outer_diameter = original_pipe.get("outer_diameter_m")
         original_grout_conductivity = json_data["ground_heat_exchangers"][ghe_keys[0]]["grout"][
             "thermal_conductivity_w_per_m_k"
         ]
         self.original_min_efts = [
-            json_data["buildings"][building_key]["minimum_entering_fluid_temperature_c"]
-            for building_key in building_keys
+            buildings[building_key].get("minimum_entering_fluid_temperature_c") for building_key in building_keys
         ]
         self.original_max_efts = [
-            json_data["buildings"][building_key]["maximum_entering_fluid_temperature_c"]
-            for building_key in building_keys
+            buildings[building_key].get("maximum_entering_fluid_temperature_c") for building_key in building_keys
         ]
         original_borehole_height = (
             json_data["ground_heat_exchangers"][ghe_keys[0]]["fixed_borefield"]["active_borehole_length_m"]
@@ -152,9 +161,8 @@ class SystemParametricStudySupervisor:
         self.system = GHEHPSystem(Path(""), initialization_dict=self.system_dict)
         self.study_input_values: list[list[str]] = []
         self.study_output_values: list[list[str]] = []
-        self.component_ids = {station["component_id"] for station in self.initial_dict["network"]["stations"]}
         self.minimum_total_drilling = float("inf")
-        self.minimum_td_system = self.system
+        self.minimum_td_system: GHEHPSystem | None = None
 
     def generate_study_iterator(self):
         parameter_arrays = {}
@@ -212,49 +220,69 @@ class SystemParametricStudySupervisor:
 
     def design_single_system(self):
         self.system = GHEHPSystem(Path(""), initialization_dict=self.system_dict)
+        # The study applies continue_if_design_unmet once it has compared every design.
+        self.system.apply_continue_if_design_unmet = False
         self.system.size_and_simulate()
 
     def get_study_results(self, rounding_decimals=2):
-        min_total_drilling = float("inf")
+        self.study_input_values.clear()
+        self.study_output_values.clear()
+        self.minimum_total_drilling = float("inf")
+        self.minimum_td_system = None
+        best_rank = (float("inf"), float("inf"))
         min_td_system = None
         for parameters in self.iterator:
             self.prepare_design_dict(parameters)
             self.design_single_system()
-            self.study_input_values.append(_format_study_input_values(parameters))
             nbh, td, height = self.system.get_nbh_and_td()
+            excess = self.system.calculate_building_excess()
+            energy = self.system.get_total_energy_consumption() * 1e-6
+            if not all(np.isfinite(value) for value in (nbh, td, height, excess, energy)):
+                raise DesignUnmetError(
+                    f"Parametric study case {len(self.study_output_values) + 1} produced nonfinite results."
+                )
             output_vals = [
                 str(nbh),
                 str(round(height, rounding_decimals)),
                 str(round(td, rounding_decimals)),
-                str(round(self.system.calculate_building_excess(), rounding_decimals)),
-                str(round(self.system.get_total_energy_consumption() * 1e-6, rounding_decimals)),
+                str(round(excess, rounding_decimals)),
+                str(round(energy, rounding_decimals)),
             ]
+            self.study_input_values.append(_format_study_input_values(parameters))
             self.study_output_values.append(output_vals)
-            if td < min_total_drilling:
-                min_total_drilling = td
+            rank = (max(0.0, excess), td)
+            if rank < best_rank:
+                best_rank = rank
                 min_td_system = self.system
-        self.minimum_total_drilling = min_total_drilling
+        if min_td_system is None:
+            raise DesignUnmetError("The parametric study produced no designs.")
+        if best_rank[0] > 0:
+            stopping_fields = min_td_system.fields_stopping_when_design_unmet()
+            if stopping_fields:
+                raise DesignUnmetError(
+                    "No parametric study design meets the building temperature limits; the smallest excess is "
+                    f"{best_rank[0]:.3g} °C. "
+                    + design_unmet_fields_message(stopping_fields, "the design with the smallest excess")
+                )
+        self.minimum_total_drilling = best_rank[1]
         self.minimum_td_system = min_td_system
 
     def prepare_design_dict(self, design_parameters):
         design_dict = deepcopy(self.initial_dict)
-        initial_dict = self.initial_dict
         for parameter in design_parameters:
             if parameter not in self.parameters_to_modify:
                 continue
             match parameter:
-                case ParametricStudyParameters.MIN_EFT_MODIFICATION:
+                case ParametricStudyParameters.MIN_EFT_MODIFICATION | ParametricStudyParameters.MAX_EFT_MODIFICATION:
+                    limit = (
+                        "minimum_entering_fluid_temperature_c"
+                        if parameter == ParametricStudyParameters.MIN_EFT_MODIFICATION
+                        else "maximum_entering_fluid_temperature_c"
+                    )
                     for building_key in self.building_keys:
-                        design_dict["buildings"][building_key]["minimum_entering_fluid_temperature_c"] = (
-                            initial_dict["buildings"][building_key]["minimum_entering_fluid_temperature_c"]
-                            + design_parameters[ParametricStudyParameters.MIN_EFT_MODIFICATION]
-                        )
-                case ParametricStudyParameters.MAX_EFT_MODIFICATION:
-                    for building_key in self.building_keys:
-                        design_dict["buildings"][building_key]["maximum_entering_fluid_temperature_c"] = (
-                            initial_dict["buildings"][building_key]["maximum_entering_fluid_temperature_c"]
-                            + design_parameters[ParametricStudyParameters.MAX_EFT_MODIFICATION]
-                        )
+                        building = design_dict["buildings"][building_key]
+                        if limit in building:
+                            building[limit] += design_parameters[parameter]
                 case ParametricStudyParameters.GROUT_CONDUCTIVITIES:
                     for ghe_key in self.ghe_keys:
                         design_dict["ground_heat_exchangers"][ghe_key]["grout"]["thermal_conductivity_w_per_m_k"] = (
@@ -280,76 +308,16 @@ class SystemParametricStudySupervisor:
                     topology_updates = design_parameters[ParametricStudyParameters.UPDATED_TOPOLOGY]
                     if len(topology_updates) == 0:
                         continue
-                    moved_components = [component_key for component_key, _ in topology_updates]
-                    if len(moved_components) != len(set(moved_components)):
-                        raise ValueError("Each component can only be moved once in an updated topology.")
-
-                    known_components = self.component_ids
-                    for component_key, component_previous_element in topology_updates:
-                        if component_key not in known_components:
-                            raise ValueError(f"Unknown topology component to move: {component_key}")
-                        if component_previous_element and component_previous_element not in known_components:
-                            raise ValueError(f"Unknown preceding topology component: {component_previous_element}")
-                        if component_key == component_previous_element:
-                            raise ValueError(f"A topology component cannot be moved after itself: {component_key}")
-
-                    children: dict[str, list[str]] = {}
-                    for component_key, component_previous_element in topology_updates:
-                        children.setdefault(component_previous_element, []).append(component_key)
-
-                    moved_component_set = set(moved_components)
-                    network = design_dict["network"]
-                    original_order = [station["component_id"] for station in network["stations"]]
-                    updated_order = []
-                    emitted: set[str] = set()
-                    active_path: set[str] = set()
-
-                    def emit_component(component_name: str):
-                        if component_name in active_path:
-                            raise ValueError("A cycle was found in the updated topology.")
-                        if component_name in emitted:
-                            return
-                        active_path.add(component_name)
-                        updated_order.append(component_name)
-                        emitted.add(component_name)
-                        for child_name in children.get(component_name, []):
-                            emit_component(child_name)
-                        active_path.remove(component_name)
-
-                    for component_name in children.get("", []):
-                        emit_component(component_name)
-                    for component_name in original_order:
-                        if component_name not in moved_component_set:
-                            emit_component(component_name)
-
-                    if len(emitted) != len(original_order):
-                        raise ValueError("The updated topology contains a cycle or an unreachable component.")
-
-                    network["stations"] = [{"component_id": component_name} for component_name in updated_order]
-                    segment_count = len(updated_order) if network["type"] == "one_pipe" else len(updated_order) - 1
-                    if len(network["segments"]) != segment_count:
-                        raise ValueError(
-                            "Updated topology requires one ordered network segment between each pair of stations."
-                        )
-                    for index, segment in enumerate(network["segments"]):
-                        segment["from_component_id"] = updated_order[index]
-                        segment["to_component_id"] = updated_order[(index + 1) % len(updated_order)]
+                    apply_topology_update(design_dict["network"], topology_updates)
                 case _:
                     raise ValueError("Invalid keyword given to 'prepare_design_dict'.")
         self.system_dict = design_dict
 
     def get_best_design(self, output_directory: Path):
         system = self.minimum_td_system
-        if len(system.nbh_selections) != 0:
-            system.create_output(
-                output_directory / "minimum_system_simulation.csv",
-                output_path_2=output_directory / "minimum_system_search.csv",
-                output_path_coordinates=output_directory / "minimum_system_coordinates.json",
-            )
-        else:
-            system.create_output(
-                output_directory / "minimum_system_simulation.csv",
-            )
+        if system is None:
+            raise DesignUnmetError("The parametric study has no completed design to export.")
+        system.create_output(*best_design_output_paths(output_directory, sized=bool(system.nbh_selections)))
 
     def output_study_results(self, output_path: Path):
         input_parameter_header = list(
@@ -357,7 +325,7 @@ class SystemParametricStudySupervisor:
         )
         if not output_path.parent.exists():
             output_path.parent.mkdir(parents=True)
-        with output_path.open("w", newline="") as output_file:
+        with output_path.open("w", newline="", encoding="utf-8") as output_file:
             csv_writer = csv.writer(output_file)
             csv_writer.writerow(chain(input_parameter_header, STUDY_OUTPUT_HEADER))
             csv_writer.writerows([row[0] + row[1] for row in zip(self.study_input_values, self.study_output_values)])

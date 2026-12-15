@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import { api } from "../api";
+import { api, InputDirectoryRequired } from "../api";
 import type { Diagnostic, InputDocument, SimulationJob } from "../types";
 import { PathBrowserButton } from "./PathBrowser";
 
@@ -23,6 +23,9 @@ interface RunSimulationProps {
   diagnostics: Diagnostic[];
   validating: boolean;
   fileName: string;
+  requiresInputDirectory: boolean;
+  inputDirectory: string;
+  onInputDirectoryChange: (path: string) => void;
   onStatusChange: (status: string) => void;
 }
 
@@ -47,6 +50,9 @@ export function RunSimulation({
   diagnostics,
   validating,
   fileName,
+  requiresInputDirectory,
+  inputDirectory,
+  onInputDirectoryChange,
   onStatusChange,
 }: RunSimulationProps) {
   const [outputDirectory, setOutputDirectory] = useState(() => localStorage.getItem(OUTPUT_STORAGE_KEY) ?? "");
@@ -54,8 +60,12 @@ export function RunSimulation({
   const [starting, setStarting] = useState(false);
   const [openingDirectory, setOpeningDirectory] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [folderRequest, setFolderRequest] = useState<{ document: InputDocument; output: string } | null>(null);
+  const needsInputFolder = requiresInputDirectory ||
+    (folderRequest?.document === document && folderRequest.output === outputDirectory.trim());
   const active = job !== null && ACTIVE_STATUSES.has(job.status);
-  const canRun = !validating && diagnostics.length === 0 && outputDirectory.trim().length > 0 && !active && !starting;
+  const hasDirectories = outputDirectory.trim().length > 0 && (!needsInputFolder || inputDirectory.trim().length > 0);
+  const canRun = !validating && diagnostics.length === 0 && hasDirectories && !active && !starting;
 
   useEffect(() => {
     const storedJobId = localStorage.getItem(JOB_STORAGE_KEY);
@@ -119,7 +129,12 @@ export function RunSimulation({
     setError(null);
     onStatusChange("Starting simulation…");
     try {
-      const started = await api.startSimulation(document, outputDirectory.trim(), fileName);
+      const started = await api.startSimulation(
+        document,
+        outputDirectory.trim(),
+        fileName,
+        needsInputFolder ? inputDirectory.trim() : undefined,
+      );
       setJob(started);
       localStorage.setItem(JOB_STORAGE_KEY, started.id);
       onStatusChange("Simulation running");
@@ -129,6 +144,7 @@ export function RunSimulation({
       });
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Unable to start the simulation.";
+      if (caught instanceof InputDirectoryRequired) setFolderRequest({ document, output: outputDirectory.trim() });
       setError(message);
       onStatusChange("Simulation could not start");
     } finally {
@@ -179,13 +195,37 @@ export function RunSimulation({
         <section className="form-surface run-configuration">
           <div className="panel-heading compact-heading">
             <div>
-              <span className="eyebrow">Destination</span>
-              <h2>Output Directory</h2>
+              <h2>Run Directories</h2>
             </div>
             <FolderOutput size={24} />
           </div>
+          {needsInputFolder && (
+            <div className="run-directory-field">
+              <label htmlFor="simulation-input-directory">Input JSON directory</label>
+              <div className="path-picker">
+                <input
+                  id="simulation-input-directory"
+                  type="text"
+                  value={inputDirectory}
+                  required
+                  disabled={active || starting}
+                  spellCheck={false}
+                  aria-describedby="simulation-input-directory-help"
+                  onChange={(event) => onInputDirectoryChange(event.target.value)}
+                />
+                <PathBrowserButton
+                  kind="directory"
+                  currentPath={inputDirectory}
+                  ariaLabel="Browse for the input JSON directory"
+                  disabled={active || starting}
+                  onSelect={onInputDirectoryChange}
+                />
+              </div>
+              <small id="simulation-input-directory-help">Choose the folder containing the input JSON to resolve its relative load CSV paths.</small>
+            </div>
+          )}
           <div className="run-directory-field">
-            <label htmlFor="simulation-output-directory">Directory Path</label>
+            <label htmlFor="simulation-output-directory">Output directory</label>
             <div className="path-picker">
               <input
                 id="simulation-output-directory"
@@ -199,11 +239,12 @@ export function RunSimulation({
               <PathBrowserButton
                 kind="directory"
                 currentPath={outputDirectory}
+                ariaLabel="Browse for the output directory"
                 disabled={active || starting}
                 onSelect={setOutputDirectory}
               />
             </div>
-            <small>Relative paths are resolved from the directory where `ghedesigner-gui` was launched.</small>
+            <small>Relative output paths use the directory where you launched <code>ghedesigner-gui</code>.</small>
           </div>
 
           {diagnostics.length > 0 && (

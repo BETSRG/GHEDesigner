@@ -1,18 +1,66 @@
 from __future__ import annotations
 
 from itertools import pairwise
+from math import pi
 from typing import Any
 
 import pytest
 
 from ghedesigner.network import (
     BranchType,
+    HydraulicType,
     NetworkBranch,
     NetworkGraph,
     NetworkNode,
+    PumpModel,
     compile_network,
     validate_network_data,
 )
+
+
+def test_closed_exchanger_bypass_preserves_full_device_pressure_drop() -> None:
+    branches = {
+        "main": NetworkBranch("main", BranchType.PIPE, "a", "b", reference_mass_flow=1.0, reference_pressure_drop=8000),
+        "hx": NetworkBranch(
+            "hx",
+            BranchType.SOURCE_SINK_HEAT_EXCHANGER,
+            "b",
+            "c",
+            component_id="hx",
+            reference_mass_flow=1.0,
+            reference_pressure_drop=20000,
+        ),
+        "bypass": NetworkBranch("bypass", BranchType.BYPASS, "b", "c"),
+        "pump": NetworkBranch("pump", BranchType.PUMP, "c", "a", hydraulic_type=HydraulicType.PUMP, pump_id="pump"),
+    }
+    graph = NetworkGraph({node: NetworkNode(node) for node in "abc"}, branches, {"pump": PumpModel("pump", 0.5)})
+    graph.solve_hydraulics(1000, 0.001, {"main": 1, "hx": 1, "bypass": 0, "pump": 1})
+    assert branches["hx"].pressure_difference == pytest.approx(20000)
+    assert branches["pump"].pump_power == pytest.approx(56.0)
+
+
+@pytest.mark.parametrize("reynolds", [-500.0, 0.0, 500.0, 1000.0, pytest.param(0.1, id="near-zero-flow")])
+def test_laminar_pipe_pressure_drop_matches_poiseuille(reynolds: float) -> None:
+    pipe = NetworkBranch("pipe", BranchType.PIPE, "a", "b", length=100, diameter=0.05)
+    viscosity, density = 0.001, 1000.0
+    flow = reynolds * pi * pipe.diameter * viscosity / 4
+    expected = 128 * viscosity * pipe.length * (flow / density) / (pi * pipe.diameter**4)
+    assert pipe.passive_pressure_drop(flow, density, viscosity) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(("equipment_loss", "expected_power"), [(5000.0, 0.0), (12000.0, 8.0)])
+def test_favorable_tap_pressure_offsets_building_equipment_loss(equipment_loss: float, expected_power: float) -> None:
+    branches = {
+        "main": NetworkBranch("main", BranchType.PIPE, "a", "b", reference_mass_flow=1, reference_pressure_drop=8000),
+        "building": NetworkBranch(
+            "building", BranchType.BUILDING, "a", "b", hydraulic_type=HydraulicType.CONTROLLED_FLOW, pump_id="local"
+        ),
+        "loop": NetworkBranch("loop", BranchType.PUMP, "b", "a", hydraulic_type=HydraulicType.PUMP, pump_id="loop"),
+    }
+    pumps = {name: PumpModel(name, 0.5) for name in ("local", "loop")}
+    graph = NetworkGraph({node: NetworkNode(node) for node in "ab"}, branches, pumps)
+    graph.solve_hydraulics(1000, 0.001, {"main": 1, "building": 1, "loop": 2}, {"building": equipment_loss})
+    assert branches["building"].pump_power == pytest.approx(expected_power)
 
 
 def test_mass_flow_driven_solver_uses_continuity_then_postprocesses_pressure() -> None:

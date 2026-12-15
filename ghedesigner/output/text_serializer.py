@@ -1,12 +1,11 @@
 import re
 from datetime import datetime
-from math import floor
 from typing import Any
 
 from ghedesigner.ghe.boreholes.base import GHEDesignerBoreholeBase
 from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.ground_heat_exchangers import GHE
-from ghedesigner.output.converters import hours_to_month
+from ghedesigner.output.converters import hours_to_month, monthly_temperature_summary
 from ghedesigner.output.formatters import create_line, create_table, create_title, d_row
 
 
@@ -42,7 +41,7 @@ class TextSerializer:
         out += f"Notes:\n\n{notes}\n"
         out += blank
         out += d_row(width, "File/Model Name:", model_name, f_str)
-        now = datetime.now().strftime("%m/%d/%Y %H:%M:%S %p")
+        now = datetime.now().strftime("%m/%d/%Y %I:%M:%S %p")
         out += d_row(width, "Simulated On:", now, f_str)
         out += d_row(width, "Simulated By:", author, f_str)
         out += d_row(width, "Calculation Time, s:", time_sec, f_3f)
@@ -109,11 +108,11 @@ class TextSerializer:
             out += d_row(width, "Inner Pipe Inner Diameter, mm:", ghe.bhe.pipe.r_in[0] * 2e3, f_2f, n_tabs=1)
 
         out += d_row(width, "Pipe Roughness, m:", ghe.bhe.pipe.roughness, f_sci, n_tabs=1)
-        if isinstance(ghe.bhe.pipe.k, float):
-            out += d_row(width, "Pipe Thermal Conductivity, W/m-K:", ghe.bhe.pipe.k, f_3f, n_tabs=1)
-        else:
+        if isinstance(ghe.bhe.pipe.k, tuple):
             out += d_row(width, "Inner Pipe Thermal Conductivity, W/m-K:", ghe.bhe.pipe.k[0], f_3f, n_tabs=1)
             out += d_row(width, "Outer Pipe Thermal Conductivity, W/m-K:", ghe.bhe.pipe.k[1], f_3f, n_tabs=1)
+        else:
+            out += d_row(width, "Pipe Thermal Conductivity, W/m-K:", ghe.bhe.pipe.k, f_3f, n_tabs=1)
         out += d_row(width, "Pipe Volumetric Heat Capacity, kJ/m3-K:", ghe.bhe.pipe.rho_cp / 1000, f_2f, n_tabs=1)
         out += d_row(width, "Shank Spacing, mm:", ghe.bhe.pipe.s * 1e3, f_2f, n_tabs=1)
         out += d_row(width, "Grout Thermal Conductivity, W/(m-K):", ghe.bhe.grout.k, f_3f, n_tabs=1)
@@ -122,7 +121,7 @@ class TextSerializer:
         # Reynolds & effective resistance
         if isinstance(ghe.bhe.pipe.r_out, float):
             reynolds = GHEDesignerBoreholeBase.compute_reynolds(
-                ghe.bhe.m_flow_borehole, ghe.bhe.pipe.r_in, ghe.bhe.fluid
+                ghe.bhe.u_tube_mass_flow_rate(), ghe.bhe.pipe.r_in, ghe.bhe.fluid
             )
         else:
             reynolds = CoaxialPipe.compute_reynolds_concentric(
@@ -134,7 +133,7 @@ class TextSerializer:
         out += d_row(width, "Reynold's Number:", reynolds, f_int, n_tabs=1)
         out += d_row(
             width,
-            "Effective Borehole Resistance, K/(W/m):",
+            "Effective Borehole Resistance, m-K/W:",
             ghe.bhe.calc_effective_borehole_resistance(),
             f_4f,
             n_tabs=1,
@@ -154,7 +153,7 @@ class TextSerializer:
         out += d_row(width, "Density, kg/m^3:", ghe.bhe.fluid.rho, f_2f, n_tabs=1)
         out += d_row(width, "Mass Flow Rate Per Borehole, kg/s:", ghe.bhe.m_flow_borehole, f_3f, n_tabs=1)
         if hasattr(ghe.bhe, "h_f"):
-            out += d_row(width, "Fluid Convection Coefficient, W/m-K:", ghe.bhe.h_f, f_int, n_tabs=1)
+            out += d_row(width, "Fluid Convection Coefficient, W/m2-K:", ghe.bhe.h_f, f_int, n_tabs=1)
         out += empty
 
         # --- Hybrid load monthly tables & simulation results (if present) ---
@@ -234,29 +233,7 @@ class TextSerializer:
             out += d_row(width, "Min HP EFT Time, Months:", hours_to_month(min_eft_time_hrs), f_3f)
 
             # Monthly temperature summary table
-            out_array = []
-            last_month = -1
-            month_tb_vals: list[float] = []
-            month_eft_vals: list[float] = []
-            for tv, d_tb, eft in zip(ghe.times, ghe.dTb, ghe.hp_eft):
-                current_month = floor(hours_to_month(tv))
-                if current_month == last_month:
-                    month_tb_vals.append(d_tb)
-                    month_eft_vals.append(eft)
-                else:
-                    if month_tb_vals:
-                        previous_temp = ghe.bhe.soil.ugt
-                        out_array.append(
-                            [
-                                current_month,
-                                previous_temp + month_tb_vals[-1],
-                                max(month_eft_vals),
-                                min(month_eft_vals),
-                            ]
-                        )
-                    last_month = current_month
-                    month_tb_vals = [d_tb]
-                    month_eft_vals = [eft]
+            out_array = monthly_temperature_summary(ghe.times, ghe.dTb, ghe.hp_eft, ghe.bhe.soil.ugt)
 
             header_array = [
                 ["Time", "BH Wall Temp", "Max HP EFT", "Min HP EFT"],

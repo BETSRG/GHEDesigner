@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import csv
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from json import dumps, loads
-from math import sqrt
+from math import isfinite, sqrt
+from os import W_OK, X_OK, access
+from os.path import expanduser
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,11 @@ import numpy as np
 from scipy.interpolate import interp1d
 from scipy.optimize import brentq
 
-from ghedesigner.constants import SIMULATION_CONSTANT_COP_COOLING_OFFSET, SIMULATION_CONSTANT_COP_HEATING_OFFSET
+from ghedesigner.constants import (
+    HOURS_IN_YEAR,
+    SIMULATION_CONSTANT_COP_COOLING_OFFSET,
+    SIMULATION_CONSTANT_COP_HEATING_OFFSET,
+)
 from ghedesigner.enums import SimCompType
 
 
@@ -77,14 +83,13 @@ def sign(x: float) -> int:
     Determine the sign of a value, pronounced "sig-na"
     :param x: the input value
     :type x: float
-    :return: a 1 or a -1
+    :return: -1, 0, or 1
     """
-    return int(abs(x) / x)
+    return int(np.sign(x))
 
 
 def check_bracket(sign_x_l, sign_x_r) -> bool:
-    return sign_x_l < 0 < sign_x_r or sign_x_r < 0 < sign_x_l
-    # True if bracketed the root
+    return sign_x_l * sign_x_r <= 0
 
 
 def solve_root(
@@ -108,19 +113,13 @@ def solve_root(
     # bracketed
     minus = objective_function(lower)
     plus = objective_function(upper)
-    # get signs of upper and lower thermal conductivity bounds
-    kg_minus_sign = int(minus / abs(minus))
-    kg_plus_sign = int(plus / abs(plus))
-
-    # Solve the root if we can, if not, take the higher value
-    if kg_plus_sign != kg_minus_sign:
-        x = brentq(objective_function, lower, upper, xtol=abs_tol, rtol=rel_tol, maxiter=max_iter)
-    elif kg_plus_sign == -1 and kg_minus_sign == -1:
-        x = lower
-    elif kg_plus_sign == 1 and kg_minus_sign == 1:
-        x = upper
-
-    return x
+    if minus == 0:
+        return lower
+    if plus == 0:
+        return upper
+    if sign(minus) != sign(plus):
+        return brentq(objective_function, lower, upper, xtol=abs_tol, rtol=rel_tol, maxiter=max_iter)
+    return lower if minus < 0 else upper
 
 
 def write_idf_object(data: list) -> str:
@@ -150,50 +149,210 @@ def write_idf_object(data: list) -> str:
     return s
 
 
-def write_idf(summary_path: Path) -> None:
-    data = loads(summary_path.read_text())
+# A JSON list of paths that a CLI run must not overwrite, such as the original JSON behind a GUI run copy. A list
+# separated by os.pathsep would split a path whose folder name contains the separator.
+PROTECTED_PATHS_ENV = "GHEDESIGNER_PROTECTED_PATHS"
 
-    # assuming the g-function file lives next to the summary file path...
-    root_dir = summary_path.parent
-    g_function_path = root_dir / "Gfunction.csv"
-    g_function_arr = np.genfromtxt(g_function_path, delimiter=",")
 
-    nbh = data["ghe_system"]["number_of_boreholes"]
-    fluid_density = data["ghe_system"]["fluid_density"]["value"]
-    fluid_mdot = data["ghe_system"]["fluid_mass_flow_rate_per_borehole"]["value"]
+class OutputPathError(ValueError):
+    """A planned output cannot be written safely."""
+
+
+def _check_output_file_location(output_path: Path) -> None:
+    if output_path.is_dir():
+        raise OutputPathError(
+            f"Output '{output_path}' is a directory. Rename or remove it, or choose another directory."
+        )
+    if output_path.exists():
+        if not output_path.is_file():
+            raise OutputPathError(f"Output '{output_path}' must be a regular file.")
+        if not access(output_path, W_OK):
+            raise OutputPathError(
+                f"Output '{output_path}' is read-only. Make it writable, or choose another directory."
+            )
+        return
+    # The nearest existing ancestor must be a writable directory for the run to create the output and its folders.
+    ancestor = output_path.parent
+    while not ancestor.exists() and ancestor != ancestor.parent:
+        ancestor = ancestor.parent
+    if not ancestor.is_dir():
+        raise OutputPathError(f"Output '{output_path}' cannot be created because '{ancestor}' is not a directory.")
+    if not access(ancestor, W_OK | X_OK):
+        raise OutputPathError(f"Output '{output_path}' cannot be created because '{ancestor}' is not writable.")
+
+
+def holds_input_document(path: Path) -> bool:
+    """Return whether a JSON file holds a GHEDesigner input document, which no run writes."""
+    if path.suffix.casefold() != ".json":
+        return False
+    try:
+        # The GUI opens an input saved with a byte-order mark, so such a file is an input too.
+        document = loads(path.read_text(encoding="utf-8-sig"))
+    except OSError as error:
+        raise OutputPathError(f"Cannot check whether '{path}' holds an input document: {error}") from error
+    except ValueError:
+        return False
+    return isinstance(document, dict) and "schema_version" in document
+
+
+def check_output_paths(input_path: Path, output_paths: Iterable[Path], *, protected_paths: Iterable[Path] = ()) -> None:
+    """Reject outputs that alias an input or another output, or that cannot be written.
+
+    Checking every output first keeps a run from replacing some files before another fails.
+    """
+    protected_paths = (input_path, *protected_paths)
+    destinations: set[Path] = set()
+    file_ids: set[tuple[int, int]] = set()
+    for output_path in output_paths:
+        _check_output_file_location(output_path)
+        destination = output_path.resolve()
+        if destination in destinations:
+            raise OutputPathError(f"Multiple outputs would write to '{output_path}'.")
+        destinations.add(destination)
+        try:
+            stat = output_path.stat()
+        except FileNotFoundError:
+            if output_path.is_symlink():
+                raise _linked_output_error(output_path) from None
+            continue
+        file_id = (stat.st_dev, stat.st_ino)
+        if file_id in file_ids:
+            raise OutputPathError(f"Multiple outputs would write to '{output_path}'.")
+        file_ids.add(file_id)
+        for source_path in protected_paths:
+            try:
+                same_file = output_path.samefile(source_path)
+            except FileNotFoundError:
+                continue
+            if same_file:
+                raise OutputPathError(f"Output '{output_path}' would overwrite input file '{source_path}'.")
+        # The original input may sit in any output folder, such as a field's subfolder, where a GUI run cannot see it.
+        if holds_input_document(output_path):
+            raise OutputPathError(
+                f"Output '{output_path}' would overwrite input file '{output_path.name}', which holds a GHEDesigner "
+                "input. Move or rename it, or choose another output directory."
+            )
+        # Writing through a link would change another file, such as a load CSV the run cannot identify as an input.
+        if output_path.is_symlink() or stat.st_nlink > 1:
+            raise _linked_output_error(output_path)
+
+
+def _linked_output_error(output_path: Path) -> OutputPathError:
+    return OutputPathError(
+        f"Output '{output_path}' is a link to another file, which the run would overwrite. Remove the link, or choose "
+        "another directory."
+    )
+
+
+def _numeric_csv_cell(value: str) -> float | str:
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+def _read_g_function_csv(path: Path) -> tuple[list[float], list[float]]:
+    """Read the ln(t/ts) and g columns of a g-function CSV, whose quoted header may contain commas."""
+    if path.exists() and not path.is_file():
+        raise ValueError(f"Expected a regular g-function CSV file at '{path}'.")
+    lntts_values: list[float] = []
+    g_values: list[float] = []
+    with path.open(newline="", encoding="utf-8-sig") as csv_file:
+        reader = csv.reader(csv_file, strict=True)
+        first_record = True
+        for row in reader:
+            if not row:
+                continue
+            # The historical and current writers use different column labels.
+            match [_numeric_csv_cell(cell) for cell in row[:2]]:
+                case [str(x), str(y)] if first_record and x.strip() and y.strip():
+                    first_record = False
+                    continue
+                case [float(lntts), float(g)] if isfinite(lntts) and isfinite(g):
+                    first_record = False
+                case _:
+                    raise ValueError(
+                        f"'{path}' line {reader.line_num} needs finite ln(t/ts) and g values (found {row[:2]})."
+                    )
+            if lntts_values and lntts <= lntts_values[-1]:
+                raise ValueError(f"'{path}' line {reader.line_num} needs a strictly increasing ln(t/ts) value.")
+            lntts_values.append(lntts)
+            g_values.append(g)
+    if not g_values:
+        raise ValueError(f"'{path}' contains no g-function values.")
+    return lntts_values, g_values
+
+
+def _summary_g_function_name(summary_path: Path, data: dict) -> str:
+    """Name the g-function CSV written with a summary, such as Gfunction_B.csv for SimulationSummary_B.json."""
+    if "g_function_file" in data:
+        return Path(data["g_function_file"]).name
+    # Older summaries do not record the file; their writer used the summary's suffix.
+    prefix = "SimulationSummary"
+    suffix = summary_path.stem[len(prefix) :] if summary_path.stem.startswith(prefix) else ""
+    return f"Gfunction{suffix}.csv"
+
+
+def write_idf(summary_path: Path, output_directory: Path | None = None) -> None:
+    """Write out.idf to the requested directory or alongside the summary by default.
+
+    The g-function comes from the CSV named in the summary, which sits beside it.
+    """
+    if output_directory is None:
+        output_directory = summary_path.parent
+    idf_path = output_directory / "out.idf"
+    if summary_path.exists() and not summary_path.is_file():
+        raise ValueError(f"Expected a regular JSON summary at '{summary_path}'.")
+    data = loads(summary_path.read_text(encoding="utf-8-sig"))
+    g_function_path = summary_path.parent / _summary_g_function_name(summary_path, data)
+    check_output_paths(summary_path, [idf_path], protected_paths=[g_function_path])
+
+    # Older summaries record only the physical borefield, whose double U-tube or coaxial pipes the IDF cannot describe.
+    system_data = data.get("idf_system")
+    if system_data is None or "pipe_outer_diameter" not in system_data["pipe_geometry"]:
+        raise ValueError("This summary lacks U-tube properties for IDF export. Regenerate it from the original input.")
+    lntts_vals, g_vals = _read_g_function_csv(g_function_path)
+
+    nbh = system_data["number_of_boreholes"]
+    fluid_density = system_data["fluid_density"]["value"]
+    fluid_mdot = system_data["fluid_mass_flow_rate_per_borehole"]["value"]
     des_vdot = fluid_mdot * nbh / fluid_density
 
-    soil_k = data["ghe_system"]["soil_thermal_conductivity"]["value"]
-    soil_rho_cp = data["ghe_system"]["soil_volumetric_heat_capacity"]["value"] * 1000
+    soil_k = system_data["soil_thermal_conductivity"]["value"]
+    soil_rho_cp = system_data["soil_volumetric_heat_capacity"]["value"] * 1000
 
+    ground_model_type = "Site:GroundTemperature:Undisturbed:KusudaAchenbach"
+    ground_model_name = "GTM Name"
+    response_name = "Response Factors Name"
+    properties_name = "Vert Props Name"
     system = [
         ("GroundHeatExchanger:System", ""),
         ("GHE System Name", "Name"),
         ("Inlet Node Name", "Inlet Node Name"),
         ("Outlet Node Name", "Outlet Node Name"),
         (f"{des_vdot:0.3e}", "Design Flow Rate {m3/s}"),
-        ("Ground Temp Obj Type", "Undisturbed Ground Temperature Model Type"),
-        ("Ground Temp Obj Name", "Undisturbed Ground Temperature Model Name"),
+        (ground_model_type, "Undisturbed Ground Temperature Model Type"),
+        (ground_model_name, "Undisturbed Ground Temperature Model Name"),
         (f"{soil_k:0.3f}", "Ground Thermal Conductivity {W/m-K}"),
         (f"{soil_rho_cp:0.3e}", "Ground Thermal Heat Capacity {J/m3-K}"),
-        ("g-functions Obj Name", "GHE:Vertical:ResponseFactors Object Name"),
+        (response_name, "GHE:Vertical:ResponseFactors Object Name"),
     ]
 
-    bh_depth = data["ghe_system"]["borehole_buried_depth"]["value"]
-    bh_length = data["ghe_system"]["active_borehole_length"]["value"]
-    bh_dia = data["ghe_system"]["borehole_diameter"]["value"]
-    grout_k = data["ghe_system"]["grout_thermal_conductivity"]["value"]
-    grout_rho_cp = data["ghe_system"]["grout_volumetric_heat_capacity"]["value"] * 1000
-    pipe_k = data["ghe_system"]["pipe_thermal_conductivity"]["value"]
-    pipe_rho_cp = data["ghe_system"]["pipe_volumetric_heat_capacity"]["value"] * 1000
-    pipe_outer_dia = data["ghe_system"]["pipe_geometry"]["pipe_outer_diameter"]["value"]
-    pipe_inner_dia = data["ghe_system"]["pipe_geometry"]["pipe_inner_diameter"]["value"]
+    bh_depth = system_data["borehole_buried_depth"]["value"]
+    bh_length = system_data["active_borehole_length"]["value"]
+    bh_dia = system_data["borehole_diameter"]["value"]
+    grout_k = system_data["grout_thermal_conductivity"]["value"]
+    grout_rho_cp = system_data["grout_volumetric_heat_capacity"]["value"] * 1000
+    pipe_k = system_data["pipe_thermal_conductivity"]["value"]
+    pipe_rho_cp = system_data["pipe_volumetric_heat_capacity"]["value"] * 1000
+    pipe_outer_dia = system_data["pipe_geometry"]["pipe_outer_diameter"]["value"]
+    pipe_inner_dia = system_data["pipe_geometry"]["pipe_inner_diameter"]["value"]
     pipe_thickness = (pipe_outer_dia - pipe_inner_dia) / 2.0
-    shank_space = data["ghe_system"]["shank_spacing"]["value"] + pipe_outer_dia
+    shank_space = system_data["shank_spacing"]["value"] + pipe_outer_dia
 
     properties = [
         ("GroundHeatExchanger:Vertical:Properties", ""),
-        ("Vert Props Name", "Name"),
+        (properties_name, "Name"),
         (f"{bh_depth:0.2f}", "Depth of Top of Borehole {m}"),
         (f"{bh_length:0.2f}", "Borehole Length {m}"),
         (f"{bh_dia:0.4f}", "Borehole Diameter {m}"),
@@ -208,11 +367,11 @@ def write_idf(summary_path: Path) -> None:
 
     soil_density = 2500
     soil_cp = soil_rho_cp / soil_density
-    ugt = data["ghe_system"]["soil_undisturbed_ground_temp"]["value"]
+    ugt = system_data["soil_undisturbed_ground_temp"]["value"]
 
     ground_temps = [
-        ("Site:GroundTemperature:Undisturbed:KusudaAchenbach", ""),
-        ("GTM Name", "Name"),
+        (ground_model_type, ""),
+        (ground_model_name, "Name"),
         (f"{soil_k:0.2f}", "Soil Thermal Conductivity {W/m-K}"),
         (f"{soil_density:0.2f}", "Soil Density {kg/m3}"),
         (f"{soil_cp:0.2f}", "Soil Specific Heat {J/kg-K}"),
@@ -221,21 +380,19 @@ def write_idf(summary_path: Path) -> None:
         ("0", "Phase Shift of Minimum Surface Temperature {days}"),
     ]
 
-    ref_ratio = (bh_dia / 2.0) / bh_length
-    lntts_vals = g_function_arr[1:, 0]
-    g_vals = g_function_arr[1:, 1]
+    ref_ratio = system_data.get("g_function_reference_ratio", (bh_dia / 2.0) / bh_length)
 
     resp_factors = [
         ("GroundHeatExchanger:ResponseFactors", ""),
-        ("Response Factors Name", "Name"),
-        ("Vert Props Name", "GHE:Vertical:Properties Object Name"),
+        (response_name, "Name"),
+        (properties_name, "GHE:Vertical:Properties Object Name"),
         (f"{int(nbh)}", "Number of Boreholes"),
         (f"{ref_ratio:0.2e}", "G-Function Reference Ratio {dimensionless}"),
     ]
 
-    for idx in range(len(g_vals)):
-        resp_factors.append((f"{lntts_vals[idx]:0.3f}", f"g-Function Ln(T/Ts) Value {idx + 1}"))
-        resp_factors.append((f"{g_vals[idx]:0.3f}", f"g-Function g Value {idx + 1}"))
+    for idx, (log_time, g_value) in enumerate(zip(lntts_vals, g_vals), start=1):
+        resp_factors.append((str(log_time), f"g-Function Ln(T/Ts) Value {idx}"))
+        resp_factors.append((str(g_value), f"g-Function g Value {idx}"))
 
     s = ""
     s += write_idf_object(system)
@@ -246,8 +403,8 @@ def write_idf(summary_path: Path) -> None:
     s += "\n"
     s += write_idf_object(resp_factors)
 
-    idf_path = root_dir / "out.idf"
-    idf_path.write_text(s)
+    output_directory.mkdir(parents=True, exist_ok=True)
+    idf_path.write_text(s, encoding="utf-8")
 
 
 def check_arg_bounds(min_val: float, max_val: float, min_val_name: str, max_val_name: str) -> None:
@@ -267,12 +424,12 @@ def combine_sts_lts(log_time_lts: list, g_lts: list, log_time_sts: list, g_sts: 
 
 
 def write_json(write_path: Path, input_dict: dict, indent: int = 2) -> None:
-    with write_path.open("w") as f:
+    with write_path.open("w", encoding="utf-8") as f:
         f.write(dumps(input_dict, sort_keys=True, indent=indent, separators=(",", ": ")))
 
 
 def write_flat_dict_to_csv(write_path: Path, input_dict: dict) -> None:
-    with open(write_path, "w") as f:
+    with open(write_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(input_dict.keys())
 
@@ -280,71 +437,93 @@ def write_flat_dict_to_csv(write_path: Path, input_dict: dict) -> None:
             writer.writerow(row)
 
 
-def read_csv_column(file_path: str | Path, column: int | str, try_convert_to_numeric=True) -> list:
+def read_csv_column(
+    file_path: str | Path, column: int | str, try_convert_to_numeric=True, *, skip_empty_lines=False
+) -> list:
     """
-    Reads a specific column from a CSV file.
+    Read a CSV column. Named columns require a header. For a numbered column,
+    a numeric first value is data and a nonnumeric first value is a header.
 
     Parameters:
         file_path (str or Path): Path to the CSV file.
         column (str or int): Column name (str) or index (int) to extract.
         try_convert_to_numeric (bool, optional): If True, convert column to numeric. Defaults to True.
+        skip_empty_lines (bool, optional): Ignore records with no fields. Defaults to False.
 
     Returns:
         list: A list of values from the specified column.
     """
-    values = []
 
-    with open(file_path, newline="", encoding="utf-8") as csv_file:
-        reader = csv.reader(csv_file)
-        header = next(reader)
+    values: list[float | str] = []
+    with open(file_path, newline="", encoding="utf-8-sig") as csv_file:
+        reader = (row for row in csv.reader(csv_file) if row or not skip_empty_lines)
+        first_row = next(reader, None)
+        if first_row is None:
+            return values
 
         # Determine column index
         if isinstance(column, str):
+            if first_row.count(column) > 1:
+                raise ValueError(f"Column name '{column}' occurs more than once. Select it by column_number.")
             try:
-                col_index = header.index(column)
+                col_index = first_row.index(column)
             except ValueError:
                 raise ValueError(f"Column name '{column}' not found in header.")
         elif isinstance(column, int):
-            if column < 0 or column >= len(header):
+            if column < 0 or column >= len(first_row):
                 raise IndexError(f"Column index {column} out of range.")
             col_index = column
+            first_value = _numeric_csv_cell(first_row[col_index])
+            if isinstance(first_value, float):
+                values.append(first_value if try_convert_to_numeric else first_row[col_index])
         else:
             raise TypeError("Column must be a string (name) or integer (index).")
 
         for row in reader:
-            if len(row) > col_index:
-                values.append(row[col_index])
-            else:
-                values.append("")  # Handle missing/short rows
-
-        def try_convert(val):
-            try:
-                return float(val)
-            except (ValueError, TypeError):
-                return val
-
-        if try_convert_to_numeric:
-            values = [try_convert(x) for x in values]
+            value = row[col_index] if len(row) > col_index else ""
+            values.append(_numeric_csv_cell(value) if try_convert_to_numeric else value)
 
     return values
 
 
+class LoadCsvError(ValueError):
+    """An hourly load series could not be read from a CSV column."""
+
+
 def get_loads(name, comp_type: str, data: dict) -> list[float]:
     if "heat_transfer_rate_values_w" in data:
-        return data["heat_transfer_rate_values_w"]
-    else:
-        if "column_name" in data and "column_number" in data:
-            raise ValueError(
-                f"Both column_name and column_number cannot be provided for loads in {comp_type}, '{name}'"
-            )
-        elif "column_name" in data:
-            column = data["column_name"]
-        elif "column_number" in data:
-            column = data["column_number"]
-        else:
-            raise ValueError(f"column_name or column_number must be provided for loads in {comp_type}, '{name}'")
+        values = data["heat_transfer_rate_values_w"]
+        for hour, value in enumerate(values, start=1):
+            # JSON readers turn literals such as 1e400 or NaN into nonfinite floats that pass the schema.
+            if not isfinite(value):
+                raise ValueError(
+                    f"Inline loads for {comp_type} '{name}' require a finite value at hour {hour} (found {value!r})."
+                )
+        return values
 
-        return read_csv_column(data["file_path"], column)
+    if "column_name" in data and "column_number" in data:
+        raise ValueError(f"Both column_name and column_number cannot be provided for loads in {comp_type}, '{name}'")
+    if "column_name" in data:
+        column = data["column_name"]
+    elif "column_number" in data:
+        column = data["column_number"]
+    else:
+        raise ValueError(f"column_name or column_number must be provided for loads in {comp_type}, '{name}'")
+
+    path = resolve_load_path(data["file_path"])
+    label = f"Load CSV '{path}', column {column!r} for {comp_type} '{name}'"
+    try:
+        if path.exists() and not path.is_file():
+            raise ValueError("Expected a regular load CSV file.")
+        values = read_csv_column(path, column, skip_empty_lines=True)
+    except (OSError, ValueError, IndexError, csv.Error) as error:
+        raise LoadCsvError(f"{label}: {error}") from error
+    if len(values) != HOURS_IN_YEAR:
+        raise LoadCsvError(f"{label} must contain exactly {HOURS_IN_YEAR} hourly values (found {len(values)}).")
+    for hour, value in enumerate(values, start=1):
+        if not isinstance(value, float) or not isfinite(value):
+            raise LoadCsvError(f"{label} requires a finite numeric load at hour {hour} (found {value!r}).")
+    return values
 
 
 def validate_nonnegative_loads(loads, load_type: str, building_name: str) -> np.ndarray:
@@ -361,12 +540,21 @@ def validate_nonnegative_loads(loads, load_type: str, building_name: str) -> np.
     return values
 
 
+def get_combined_load_source(building_name: str, data: dict) -> dict | None:
+    """Return the combined source if supplied on its own."""
+    if "total_load_source" not in data:
+        return None
+    for key in ("heating_load_source", "cooling_load_source"):
+        if key in data:
+            raise ValueError(f"Building '{building_name}' cannot combine total_load_source with {key}.")
+    return data["total_load_source"]
+
+
 def get_building_loads(building_name: str, data: dict) -> tuple[np.ndarray, np.ndarray]:
     """Read one year of building loads as non-negative heating and cooling series."""
-    if "total_load_source" in data:
-        signed = np.asarray(
-            get_loads(building_name, SimCompType.HEAT_PUMP.name, data["total_load_source"]), dtype=float
-        )
+    combined_source = get_combined_load_source(building_name, data)
+    if combined_source is not None:
+        signed = np.asarray(get_loads(building_name, SimCompType.HEAT_PUMP.name, combined_source), dtype=float)
         return np.maximum(signed, 0.0), np.maximum(-signed, 0.0)
 
     def read_mode(mode: str) -> np.ndarray | None:
@@ -387,10 +575,38 @@ def get_building_loads(building_name: str, data: dict) -> tuple[np.ndarray, np.n
     return heating, cooling
 
 
+def iter_building_load_sources(buildings: dict) -> Iterable[tuple[str, str, dict]]:
+    for name, building in buildings.items():
+        for key in ("total_load_source", "heating_load_source", "cooling_load_source"):
+            if key in building:
+                yield name, key, building[key]
+
+
+def iter_load_csv_sources(data: dict[str, Any], *, include_unused: bool = False) -> Iterable[tuple[str, str, dict]]:
+    """Yield load CSV sources used by the workflow, or every reference when protecting input files."""
+    fields = data.get("ground_heat_exchangers", {})
+    if not include_unused:
+        fields = {name: ghe for name, ghe in fields.items() if "fixed_borefield" not in ghe}
+    for name, ghe in fields.items():
+        if "file_path" in ghe.get("loads", {}):
+            yield name, "loads", ghe["loads"]
+    # A standalone fixed field exports its g-function without consuming building loads.
+    if include_unused or fields or data.get("network") is not None:
+        for name, key, source in iter_building_load_sources(data.get("buildings", {})):
+            if "file_path" in source:
+                yield name, key, source
+
+
+def resolve_load_path(value: str | Path, base_directory: Path | None = None) -> Path:
+    path = Path(expanduser(value))
+    if base_directory is not None and not path.is_absolute():
+        return (base_directory / path).resolve()
+    return path
+
+
 def absolutize_file_paths(json_path: Path, inplace: bool = False) -> dict:
     """
-    Read a JSON file, traverse all nested structures, and convert any
-    'file_path' entries to absolute paths. Relative paths are resolved
+    Read an input JSON file and convert load CSV references to absolute paths. Relative paths are resolved
     relative to the JSON file's directory.
 
     Parameters
@@ -410,25 +626,13 @@ def absolutize_file_paths(json_path: Path, inplace: bool = False) -> dict:
     json_path = json_path.resolve()
     base_dir = json_path.parent
 
-    data = loads(json_path.read_text())
+    data = loads(json_path.read_text(encoding="utf-8-sig"))
 
-    def _walk(obj: Any) -> None:
-        if isinstance(obj, dict):
-            for key, value in obj.items():
-                if key == "file_path" and isinstance(value, str):
-                    path = Path(value)
-                    if not path.is_absolute():
-                        obj[key] = str((base_dir / path).resolve())
-                else:
-                    _walk(value)
-        elif isinstance(obj, list):
-            for item in obj:
-                _walk(item)
-
-    _walk(data)
+    for _, _, source in iter_load_csv_sources(data, include_unused=True):
+        source["file_path"] = str(resolve_load_path(source["file_path"], base_dir))
 
     if inplace:
-        json_path.write_text(dumps(data, indent=2))
+        json_path.write_text(dumps(data, indent=2), encoding="utf-8")
 
     return data
 
@@ -454,6 +658,11 @@ def bounded_quadratic_slope(temperature, quadratic, linear, minimum_temperature,
         curve_slope,
     )
     return float(bounded_slope) if np.isscalar(temperature) else bounded_slope
+
+
+def constant_cop_temperature(ugt: float, offset: float, beta: float = 0.1) -> float:
+    """Return the default map evaluation temperature used by the constant-COP district simulation."""
+    return (1 - beta) * (ugt + offset) + beta * ugt
 
 
 class HPmodel:

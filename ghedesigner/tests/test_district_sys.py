@@ -1,3 +1,4 @@
+import copy
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,6 +16,7 @@ from ghedesigner.constants import HOURS_IN_YEAR, SIMULATION_OPERATING_TEMPERATUR
 from ghedesigner.district_system import (
     GHX,
     CoupledHorizontalPipe,
+    DesignUnmetError,
     DynamicAggregator,
     GHEHPSystem,
     IsolatedHorizontalPipe,
@@ -29,7 +31,7 @@ from ghedesigner.media import Fluid, Soil
 from ghedesigner.network import BranchType, NetworkType
 from ghedesigner.tests.test_base_case import GHEBaseTest
 from ghedesigner.utilities import load_input_file
-from ghedesigner.validate import validate_input_file
+from ghedesigner.validate import validate_input_data, validate_input_file
 
 
 class TestDistrictSys(GHEBaseTest):
@@ -109,6 +111,70 @@ class TestDistrictSys(GHEBaseTest):
 
         assert ghx.aggregator.response_ages[0] == pytest.approx(2.0 * 3600.0)
         assert history_term == pytest.approx(-1.0)
+
+    def test_field_load_history_survives_shutdown_and_restarts_for_each_design(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+        for method in ("hourly", "load_aggregation_hourly"):
+            with self.subTest(method=method):
+                data = load_input_file(path)
+                data["simulation_control"].update(load_method=method, constant_cop=True)
+                data["network"]["mass_flow_control"]["minimum_distribution_mass_flow_rate_kg_per_s"] = 0.0
+                del data["ground_heat_exchangers"]["ghe1"]["circulation_pump"]
+                system = GHEHPSystem(path, data)
+                system.num_timesteps = 5
+                building = system.buildings[0]
+                building.htg_vals[:5] = [4000, 0, 4000, 0, 4000]
+                building.clg_vals[:5] = [0, 3000, 3000, 0, 0]
+                field = system.ground_heat_exchangers[0]
+                for _ in range(2):
+                    system.solve_system()
+                    assert field.m_ghe_array[3] == field.q_ghe[3] == 0
+                    q = building.loads[:5] / (field.nbh * field.height)
+                    np.testing.assert_allclose(field.q_ghe[:5], q, atol=1e-9)
+                    response = field.g(np.log(3600 * np.arange(5, 0, -1) / field.ts)) * field.two_pi_k_recip
+                    first_mean = field.tg - q[0] * (response[-1] + field.bh_effective_resist)
+                    assert field.t_mean[0] == pytest.approx(first_mean, abs=1e-9)
+                    mean = field.tg - np.diff(q, prepend=0) @ response - q[-1] * field.bh_effective_resist
+                    assert field.t_mean[4] == pytest.approx(mean, abs=1e-9)
+                    # A previous full-length candidate can leave nonzero loads in the final slot.
+                    field.q_ghe[-1] = 100.0
+
+    def test_sizing_trials_restart_heat_exchanger_controls_and_heat_pump_flow(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_hx_1_bldg_district.json"
+        data = load_input_file(path)
+        ground = data["soil"]["undisturbed_ground_temperature_c"]
+        data["source_sink_heat_exchangers"]["hx1"].update(
+            cut_in_temperature_c=ground - 0.01, cut_out_temperature_c=ground + 0.01
+        )
+        system = GHEHPSystem(path, data)
+        system.num_timesteps = 2
+        system.solve_system()
+        exchanger = system.heat_exchangers[0]
+        building = system.buildings[0]
+        assert list(exchanger.operating[:2]) == [False, True]
+        flow = building.m_flow[:2].copy()
+        system.solve_system()
+        assert exchanger.control_t_in[0] == ground
+        assert list(exchanger.operating[:2]) == [False, True]
+        np.testing.assert_allclose(building.m_flow[:2], flow, rtol=0, atol=1e-12)
+
+    def test_stagnant_horizontal_segments_balance_ground_heat_with_storage(self):
+        path = self.demos_path / "simulate_1_pipe_3_ghe_6_bldg_district_LOADAGGHOURLY_horizontal.json"
+        data = load_input_file(path)
+        data["network"]["mass_flow_control"]["minimum_distribution_mass_flow_rate_kg_per_s"] = 0.0
+        system = GHEHPSystem(path, data)
+        system.num_timesteps = 2
+        for building in system.buildings:
+            building.htg_vals[:2] = [4000, 0]
+            building.clg_vals[:2] = 0
+        system.solve_system()
+        assert system.m_flow_loop[0] > 0
+        assert system.m_flow_loop[1] == 0
+        for pipe in system.horizontal_by_id.values():
+            storage = pipe.C_f_seg * (pipe.t_mean_seg[:, 2] - pipe.t_mean_seg[:, 1]) / 3600
+            ground = pipe.q_seg[:, 2] * pipe.L_seg
+            assert np.any(np.abs(ground) > 1e-6)
+            np.testing.assert_allclose(ground + storage, 0.0, atol=1e-8)
 
     def assert_simulation_output_matches_baseline(self, system: GHEHPSystem, baseline_name: str):
         baseline_path = self.test_data_directory / baseline_name
@@ -461,6 +527,19 @@ class TestDistrictSys(GHEBaseTest):
 
             with pytest.raises(ValidationError):
                 validate_input_file(invalid_path)
+
+    def test_passive_component_hydraulics_requires_a_complete_reference_point(self):
+        data = load_input_file(self.demos_path / "simulate_1_pipe_1_ghe_1_hx_1_bldg_district.json")
+        component = next(iter(data["source_sink_heat_exchangers"].values()))
+        component["hydraulics"] = {"type": "passive"}
+        assert validate_input_data(data) == []
+        reference = {"reference_pressure_drop_pa": 25000, "reference_mass_flow_rate_kg_per_s": 1}
+        for key, value in reference.items():
+            component["hydraulics"] = {"type": "passive", key: value}
+            (diagnostic,) = validate_input_data(data)
+            assert diagnostic.validator == "dependencies"
+        component["hydraulics"].update(reference)
+        assert validate_input_data(data) == []
 
     def test_compact_one_pipe_network_requires_ghe_internal_circulation_pump(self):
         system = GHEHPSystem(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")
@@ -891,7 +970,7 @@ class TestDistrictSys(GHEBaseTest):
         np.testing.assert_allclose(output["Network: Total GHE Pump Power [W]"], 0.0)
         np.testing.assert_allclose(output["Network: Total Network Pump Power [W]"], expected_power)
 
-    def test_two_pipe_pump_power_covers_supply_and_return_losses(self):
+    def test_two_pipe_pump_power_covers_equipment_supply_and_return_losses(self):
         path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
         data = load_input_file(path)
         network = data["network"]
@@ -900,7 +979,13 @@ class TestDistrictSys(GHEBaseTest):
         network["pumps"].pop(network.pop("distribution_pump")["pump_id"])
         network.pop("mass_flow_control")
         data["ground_heat_exchangers"]["ghe1"].pop("circulation_pump")
-        data["heat_pumps"]["hp1"]["design_pressure_drop_pa"] = 0.0
+        data["heat_pumps"]["hp1"]["pump_efficiency_fraction"] = 0.75
+        data["heat_pumps"]["cooling_hp"] = {**data["heat_pumps"]["hp1"], "design_pressure_drop_pa": 15_000}
+        data["buildings"]["building1"]["cooling_load_source"] = {
+            "value_units": "W",
+            "heat_pump_id": "cooling_hp",
+            "heat_transfer_rate_values_w": [10_000, 0] * (HOURS_IN_YEAR // 2),
+        }
 
         system = GHEHPSystem(path, initialization_dict=data)
         system.size_and_simulate()
@@ -909,13 +994,19 @@ class TestDistrictSys(GHEBaseTest):
             system.create_output(output_path)
             output = pd.read_csv(output_path)
 
-        flow = system.buildings[0].m_flow
-        assert np.max(flow) > 0.0
+        building = system.buildings[0]
+        flow = building.m_flow
+        heating = (building.m_flow_htg >= building.m_flow_clg) & (flow > 0)
+        cooling = building.m_flow_clg > building.m_flow_htg
+        assert heating.any()
+        assert cooling.any()
+        equipment_loss = heating * 25_000 + cooling * 15_000
         supply = system.network_graph.branches["network_segment_1_supply"]
         # Both pipes have the same geometry and carry the full building flow.
         pipe_loss = np.array([supply.passive_pressure_drop(m, system.fluid.rho, system.fluid.mu) for m in flow])
         efficiency = network["pumps"][network["component_pumps"]["building1"]]["wire_to_water_efficiency_fraction"]
-        expected = flow * 2.0 * pipe_loss / (system.fluid.rho * efficiency)
+        expected = flow * (2.0 * pipe_loss + equipment_loss) / (system.fluid.rho * efficiency)
+        np.testing.assert_allclose(output["building1: Total Pressure Loss [Pa]"], equipment_loss)
         np.testing.assert_allclose(output["building1: Pump Power [W]"], expected, atol=5e-5)
         np.testing.assert_allclose(output["Network: Total Network Pump Power [W]"], expected, atol=5e-5)
         np.testing.assert_allclose(system.pump_power_loop, expected)
@@ -1036,11 +1127,451 @@ class TestDistrictSys(GHEBaseTest):
         assert min(requested_heights) >= ghe.ghe_manager.min_height
         assert requested_heights[-1] == pytest.approx(ghe.ghe_manager.min_height)
 
+    def test_district_sizing_reports_maximum_height_when_temperature_limit_is_unmet(self):
+        system = self._searched_system([Mock()])
+        system.calculate_building_excess = Mock(return_value=2.5)
+        system.set_ground_heat_exchanger_size = Mock()
+        system.solve_system = Mock()
+
+        with pytest.warns(RuntimeWarning, match="2.5 °C at maximum borehole height"):
+            system.size_ground_heat_exchangers()
+
+        system.set_ground_heat_exchanger_size.assert_called_once_with(1.0)
+        system.solve_system.assert_called_once_with(detailed=True)
+
+    def test_district_sizing_stops_when_a_field_does_not_continue_if_design_unmet(self):
+        fields = [
+            SimpleNamespace(name=name, continue_if_design_unmet=flag) for name, flag in [("a", True), ("b", False)]
+        ]
+        system = self._searched_system(fields)
+        system.calculate_building_excess = Mock(return_value=2.5)
+        system.set_ground_heat_exchanger_size = Mock()
+        system.solve_system = Mock()
+
+        with pytest.raises(DesignUnmetError, match=r"2\.5 °C .* because b sets design\.continue_if_design_unmet"):
+            system.size_ground_heat_exchangers()
+        system.set_ground_heat_exchanger_size.assert_not_called()
+
+        # Parametric studies defer the decision until they have compared every design.
+        system.apply_continue_if_design_unmet = False
+        with pytest.warns(RuntimeWarning, match="2.5 °C at maximum borehole height"):
+            system.size_ground_heat_exchangers()
+        system.set_ground_heat_exchanger_size.assert_called_once_with(1.0)
+
+    @staticmethod
+    def _searched_system(fields):
+        """Return a system whose layout search recorded one design at maximum borehole height."""
+        system = object.__new__(GHEHPSystem)
+        system.sizable_ground_heat_exchangers = fields
+        system.search_method = "global_rowwise"
+        system.nbh_selections = ["8.0m"]
+        system.excess_temperatures = [-1.0]
+        system.nbh_values = [10]
+        system.total_drilling_values = [1000.0]
+        system.borehole_heights = [100.0]
+        system.objective_function_values = [-1.0]
+        system.get_nbh_and_td = Mock(return_value=(10, 1000.0, 100.0))
+        return system
+
+    @staticmethod
+    def _exhaustive_layout_system(fields, excess):
+        """Return a system whose fields' layouts are sized by exhaustive search under the given excess function."""
+        system = object.__new__(GHEHPSystem)
+        system.ground_heat_exchangers = system.sizable_ground_heat_exchangers = fields
+        system.exhaustive_search = True
+        system.sample_rate = 100
+        system.guess_idx = 0
+        system.remove_boreholes = False
+        system.previous_objective_function_evaluations = {}
+        system.coordinate_locations = {}
+        system.nbh_selections, system.nbh_values, system.total_drilling_values = [], [], []
+        system.borehole_heights, system.excess_temperatures, system.objective_function_values = [], [], []
+        system.initialize_system_ghes = Mock()
+        system.solve_system = Mock()
+        system.calculate_building_excess = lambda: excess(sum(field.nbh for field in fields))
+        return system
+
+    def test_exhaustive_rowwise_search_selects_the_best_layout(self):
+        class Field:
+            def __init__(self):
+                self.name = "a"
+                self.borefield_coordinates = []
+                self.nbh = 0
+                self.spacing = 0.0
+                self.ghe_manager = SimpleNamespace(
+                    geom_type=DesignGeomType.ROWWISE,
+                    geometric_constraint=SimpleNamespace(min_spacing=4.0, max_spacing=22.0),
+                    current_ghe=SimpleNamespace(bhe=SimpleNamespace(borehole=SimpleNamespace(H=100.0))),
+                )
+
+            def update_ghe_design_target_spacing(self, spacing):
+                self.spacing = spacing
+
+            def update_ghe_parameters(self):
+                self.nbh = round(1000 / self.spacing)
+
+        field = Field()
+        # Spacings of 4 to 22 m in 1 m steps give 250 to 45 boreholes; 100 or more meet the limits.
+        system = self._exhaustive_layout_system([field], lambda nbh: 100 - nbh)
+        system.design_system_single_rowwise()
+        assert field.spacing == 10.0
+        assert system.nbh_selections[-1] == "10.000m"
+
+        # Without a layout that meets the limits, the search keeps the one closest to them.
+        system = self._exhaustive_layout_system([field], lambda nbh: 1000 - nbh)
+        system.design_system_single_rowwise()
+        assert field.spacing == 4.0
+
+    def test_exhaustive_bupcrs_search_selects_the_best_layout(self):
+        class Field:
+            def __init__(self):
+                self.name = "a"
+                self.borefield_coordinates = []
+                self.coordinates = []
+                self.ghe_manager = SimpleNamespace(
+                    geom_type=DesignGeomType.BIRECTANGLECONSTRAINED,
+                    geometric_constraint=SimpleNamespace(property_boundary=[], no_go_boundaries=None, b_min=5.0),
+                    current_ghe=SimpleNamespace(bhe=SimpleNamespace(borehole=SimpleNamespace(H=100.0))),
+                    max_boreholes=None,
+                )
+
+            @property
+            def nbh(self):
+                return len(self.coordinates)
+
+            def update_ghe_design_coordinate(self, coordinates):
+                self.coordinates = coordinates
+
+            def update_ghe_parameters(self):
+                pass
+
+        field = Field()
+        # The domain grows from 1 to 30 boreholes; 12 or more meet the limits.
+        domain = [[[(0.0, 0.0)] * count] for count in range(1, 31)]
+        descriptors = [f"{count}X1" for count in range(1, 31)]
+        system = self._exhaustive_layout_system([field], lambda nbh: 12 - nbh)
+        with patch(
+            "ghedesigner.district_system.polygonal_land_constraint_multi_field", return_value=(domain, descriptors)
+        ):
+            system.design_system_single_bupcrs()
+        assert field.nbh == 12
+        assert system.nbh_selections[-1] == "12X1"
+
+    def test_global_bupcrs_keeps_every_field_within_its_borehole_cap(self):
+        class Field:
+            def __init__(self, cap):
+                self.name = "a"
+                self.borefield_coordinates = []
+                self.coordinates = []
+                self.ghe_manager = SimpleNamespace(
+                    geom_type=DesignGeomType.BIRECTANGLECONSTRAINED,
+                    geometric_constraint=SimpleNamespace(property_boundary=[], no_go_boundaries=None, b_min=5.0),
+                    current_ghe=SimpleNamespace(bhe=SimpleNamespace(borehole=SimpleNamespace(H=100.0))),
+                    max_boreholes=cap,
+                )
+
+            @property
+            def nbh(self):
+                return len(self.coordinates)
+
+            def update_ghe_design_coordinate(self, coordinates):
+                self.coordinates = coordinates
+
+            def update_ghe_parameters(self):
+                pass
+
+        fields = [Field(None), Field(4)]
+        # The first field grows from 1 to 10 boreholes and the second from 1 to 5, together.
+        sizes = [(first, min(first, 5)) for first in range(1, 11)]
+        domain = [[[(0.0, 0.0)] * first, [(0.0, 0.0)] * second] for first, second in sizes]
+        descriptors = [f"{first}+{second}" for first, second in sizes]
+        evaluated = []
+        system = self._exhaustive_layout_system(fields, lambda nbh: evaluated.append(fields[1].nbh) or 20 - nbh)
+
+        with patch(
+            "ghedesigner.district_system.polygonal_land_constraint_multi_field", return_value=(domain, descriptors)
+        ):
+            system.design_system_single_bupcrs()
+
+        assert max(evaluated) == 4
+        # No layout within the cap meets the limits, so the search keeps the largest it may use.
+        assert (fields[0].nbh, fields[1].nbh) == (4, 4)
+
+        fields[1].ghe_manager.max_boreholes = 0
+        with (
+            patch(
+                "ghedesigner.district_system.polygonal_land_constraint_multi_field",
+                return_value=(domain, descriptors),
+            ),
+            pytest.raises(
+                ValueError, match="No global BUPCRS layout keeps every field within its maximum_borehole_count"
+            ),
+        ):
+            system.design_system_single_bupcrs()
+
+    def test_global_bupcrs_grid_meets_every_field_minimum_spacing(self):
+        fields = [
+            SimpleNamespace(
+                ghe_manager=SimpleNamespace(
+                    geom_type=DesignGeomType.BIRECTANGLECONSTRAINED,
+                    geometric_constraint=SimpleNamespace(property_boundary=[], no_go_boundaries=None, b_min=b_min),
+                )
+            )
+            for b_min in (5.0, 8.0, 6.0)
+        ]
+        system = self._exhaustive_layout_system(fields, lambda _nbh: 0.0)
+        build_domain = Mock(side_effect=RuntimeError("domain built"))
+
+        with (
+            patch("ghedesigner.district_system.polygonal_land_constraint_multi_field", build_domain),
+            pytest.raises(RuntimeError, match="domain built"),
+        ):
+            system.design_system_single_bupcrs()
+
+        assert build_domain.call_args.args[0] == 8.0
+
+    def test_exhaustive_optimizer_search_selects_the_best_design(self):
+        path = self.demos_path / "simulate_1_pipe_2_ghe_6_bldg_district_FOR_VALIDATION.json"
+        data = load_input_file(path)
+        sizing = load_input_file(self.demos_path / "find_design_near_square_single_u_tube.json")
+        for field in data["ground_heat_exchangers"].values():
+            del field["fixed_borefield"]
+            field["design"] = dict(sizing["ground_heat_exchangers"]["ghe1"]["design"])
+            field["borefield_layout_constraints"] = {"method": "near_square", "length_m": 40, "borehole_spacing_m": 5}
+        for building in data["buildings"].values():
+            building["maximum_entering_fluid_temperature_c"] = 40.0
+        data["simulation_control"].update(search_method="nelder_mead", load_method="hybrid", exhaustive_search=True)
+        system = GHEHPSystem(path, initialization_dict=data)
+
+        system.design_system_optimizer()
+
+        # The search ends by rebuilding the best design, not the last direction it tried.
+        values = system.objective_function_values
+        best = min(range(len(values) - 1), key=values.__getitem__)
+        assert system.nbh_selections[-1] == system.nbh_selections[best]
+        assert values[-1] == values[best]
+        assert system.calculate_building_excess() == pytest.approx(system.excess_temperatures[best])
+
+    def test_search_summary_ends_with_the_selected_height(self):
+        system = self._searched_system([SimpleNamespace(name="a", continue_if_design_unmet=True)])
+        ratio = [1.0]
+        system.set_ground_heat_exchanger_size = lambda value: ratio.__setitem__(0, value)
+        system.solve_system = Mock()
+        # Heights below 65% of the maximum exceed the limits; the last bisection step tries one of them.
+        system.calculate_building_excess = lambda: 0.65 - ratio[0]
+        system.get_nbh_and_td = lambda: (10, 1000.0 * ratio[0], 100.0 * ratio[0])
+
+        system.size_ground_heat_exchangers()
+
+        assert system.excess_temperatures[-2] > 0
+        assert system.excess_temperatures[-1] == 0.65 - ratio[0] <= 0
+        assert system.borehole_heights[-1] == 100.0 * ratio[0]
+        assert system.total_drilling_values[-1] == 1000.0 * ratio[0]
+        columns = ["nbh_selections", "excess_temperatures", "nbh_values", "total_drilling_values", "borehole_heights"]
+        assert {len(getattr(system, name)) for name in [*columns, "objective_function_values"]} == {12}
+
+        # A design that cannot meet the limits ends with the maximum height.
+        system.calculate_building_excess = lambda: 2.0
+        with pytest.warns(RuntimeWarning):
+            system.size_ground_heat_exchangers()
+        assert (system.excess_temperatures[-1], system.borehole_heights[-1]) == (2.0, 100.0)
+
+    def test_hybrid_simulation_reports_cooling_only_buildings(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+        data = load_input_file(path)
+        data["simulation_control"]["load_method"] = "hybrid"
+        building = data["buildings"]["building1"]
+        del building["heating_load_source"]
+        cooling = building["cooling_load_source"]
+        cooling["column_name"] = "Small"
+        for constant_cop in (False, True):
+            with self.subTest(constant_cop=constant_cop):
+                data["simulation_control"]["constant_cop"] = constant_cop
+                if constant_cop:
+                    cooling.pop("heat_pump_id")
+                    cooling["heat_pump_cop"] = 4.0
+                validate_input_data(data)
+                system = GHEHPSystem(path, initialization_dict=copy.deepcopy(data))
+                system.size_and_simulate()
+                with TemporaryDirectory() as tmp_dir:
+                    output_path = Path(tmp_dir) / "out.csv"
+                    system.create_output(output_path)
+                    results = pd.read_csv(output_path)
+
+                assert not results.isna().any().any(), results.columns[results.isna().any()].tolist()
+                heating = [column for column in results if "Heating" in column]
+                assert heating
+                assert (results[heating] == 0).all().all()
+
+    def test_hybrid_load_method_requires_a_network_building(self):
+        data = load_input_file(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+        data["simulation_control"]["load_method"] = "hybrid"
+        network = data["network"]
+        network["stations"] = [{"component_id": "ghe1"}]
+        network["segments"] = [{**network["segments"][0], "from_component_id": "ghe1", "to_component_id": "ghe1"}]
+        network["component_pumps"] = {}
+        del network["pumps"]["network_pump_building1"]
+        for buildings in (None, {}):
+            with self.subTest(buildings=buildings):
+                data.pop("buildings", None)
+                data.pop("heat_pumps", None)
+                if buildings is not None:
+                    data["buildings"] = buildings
+
+                (diagnostic,) = validate_input_data(data)
+                assert "hybrid load method requires at least one network building" in diagnostic.message
+                data["simulation_control"]["load_method"] = "hourly"
+                assert validate_input_data(data) == []
+                data["simulation_control"]["load_method"] = "hybrid"
+
+    def test_hybrid_load_method_requires_heating_cop_above_one(self):
+        data = load_input_file(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+        data["simulation_control"].update(load_method="hybrid", constant_cop=True)
+        heating = data["buildings"]["building1"]["heating_load_source"]
+        heating.pop("heat_pump_id")
+        heating["heat_pump_cop"] = 1.0
+
+        (diagnostic,) = validate_input_data(data)
+        assert "requires heat_pump_cop above 1 in heating_load_source with the hybrid load method" in diagnostic.message
+        data["simulation_control"]["load_method"] = "hourly"
+        assert validate_input_data(data) == []
+
+    def test_hybrid_load_method_checks_performance_map_cops(self):
+        cases = [
+            ("heating", 0.0, "heating heat transfer ratio is 0 at 20.0 °C"),
+            ("heating", 1.0, "heating heat transfer ratio is 1 at 20.0 °C"),
+            ("heating", 1.2, "heating heat transfer ratio is 1.2 at 20.0 °C"),
+            ("cooling", 1.0, "cooling heat transfer ratio is 1 at 20.0 °C"),
+            ("cooling", 0.9, "cooling heat transfer ratio is 0.9 at 20.0 °C"),
+            ("heating", 0.8, None),
+            ("cooling", 1.2, None),
+        ]
+        for mode, ratio, message in cases:
+            with self.subTest(mode=mode, ratio=ratio):
+                data = load_input_file(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+                data["simulation_control"].update(load_method="hybrid", constant_cop=True)
+                data["buildings"]["building1"][f"{mode}_cop_evaluation_temperature_c"] = 20.0
+                curve = data["heat_pumps"]["hp1"][f"{mode}_performance"]["heat_transfer_ratio_curve"]
+                curve.update(
+                    quadratic_coefficient_per_c_squared=0.0, linear_coefficient_per_c=0.0, constant_coefficient=ratio
+                )
+
+                diagnostics = validate_input_data(data)
+
+                if message is None:
+                    assert diagnostics == []
+                else:
+                    (diagnostic,) = diagnostics
+                    assert f"Building 'building1' uses heat pump 'hp1', whose {message}" in diagnostic.message
+                    data["simulation_control"]["load_method"] = "hourly"
+                    assert bool(validate_input_data(data)) == (mode != "heating" or ratio != 0)
+
+    def test_hourly_map_checks_the_interior_of_the_temperature_range(self):
+        data = load_input_file(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+        performance = data["heat_pumps"]["hp1"]["heating_performance"]
+        performance.update(minimum_curve_temperature_c=10, maximum_curve_temperature_c=30)
+        performance["heat_transfer_ratio_curve"].update(
+            quadratic_coefficient_per_c_squared=-0.002, linear_coefficient_per_c=0.08, constant_coefficient=0.3
+        )
+        for method in ("hourly", "load_aggregation_hourly"):
+            data["simulation_control"].update(load_method=method, constant_cop=False)
+            (diagnostic,) = validate_input_data(data)
+            assert "heating heat transfer ratio is 1.1 at 20" in diagnostic.message
+        data["simulation_control"]["constant_cop"] = True
+        data["buildings"]["building1"]["heating_cop_evaluation_temperature_c"] = 10
+        assert validate_input_data(data) == []
+
+    def test_validation_requires_one_pipe_network_for_source_sink_heat_exchangers(self):
+        hx = load_input_file(self.demos_path / "simulate_1_pipe_1_ghe_1_hx_1_bldg_district.json")
+        data = load_input_file(self.demos_path / "simulate_2_pipe_3_ghe_6_bldg_district_HOURLY.json")
+        data["source_sink_heat_exchangers"] = hx["source_sink_heat_exchangers"]
+        # A two-pipe network is a chain of stations, so the heat exchanger joins at its end.
+        network = data["network"]
+        network["stations"].append({"component_id": "hx1"})
+        last = network["segments"][-1]
+        network["segments"].append({**last, "id": "hx_segment", "from_component_id": "ghe3", "to_component_id": "hx1"})
+
+        (diagnostic,) = validate_input_data(data)
+        assert "Source/sink heat exchangers require a one_pipe network." in diagnostic.message
+        with pytest.raises(ValueError, match="only supports source/sink heat exchangers in one-pipe networks"):
+            GHEHPSystem(self.demos_path / "simulate_2_pipe_3_ghe_6_bldg_district_HOURLY.json", initialization_dict=data)
+        assert validate_input_data(hx) == []
+
+    def test_validation_requires_ground_temperature_model_for_horizontal_piping(self):
+        path = self.demos_path / "simulate_1_pipe_3_ghe_6_bldg_district_HOURLY_horizontal.json"
+        data = load_input_file(path)
+        del data["soil"]["ground_temperature_model"]
+
+        (diagnostic,) = validate_input_data(data)
+        assert "Simulating horizontal piping requires soil.ground_temperature_model." in diagnostic.message
+        with pytest.raises(ValueError, match=r"'soil\.ground_temperature_model' block is required"):
+            GHEHPSystem(path, initialization_dict=data)
+        data["simulation_control"]["horizontal_simulation_considered"] = False
+        assert validate_input_data(data) == []
+
     def test_simulate_1_pipe_1_ghe_1_bldg_district(self):
         f_path_json = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
         system = GHEHPSystem(f_path_json)
         system.size_and_simulate()
         self.assert_simulation_output_matches_baseline(system, "simulate_1_pipe_1_ghe_1_bldg_district.csv")
+        building = system.buildings[0]
+        building.calc_energy()
+        np.testing.assert_allclose(
+            building.mass_bldg_array * system.fluid.cp * (building.t_in - building.t_out),
+            building.htg_vals - building.clg_vals - building.power_hp_tot,
+            atol=1e-6,
+            rtol=0,
+        )
+
+    def test_building_excess_uses_only_supplied_eft_limits(self):
+        path = self.demos_path / "simulate_2_pipe_3_ghe_6_bldg_district_HOURLY.json"
+        data = load_input_file(path)
+        inputs = data["buildings"]
+        inputs["building1_htg_clg"]["minimum_entering_fluid_temperature_c"] = 0.0
+        inputs["building1_dhw"]["maximum_entering_fluid_temperature_c"] = 0.0
+        system = GHEHPSystem(path, initialization_dict=data)
+        buildings = {building.name: building for building in system.buildings}
+        lower = buildings["building1_htg_clg"]
+        upper = buildings["building1_dhw"]
+        lower.t_in[:] = 2.0
+        upper.t_in[:] = -3.0
+
+        assert lower.get_excess_temperature() == -2.0
+        assert upper.get_excess_temperature() == -3.0
+        assert system.calculate_building_excess() == -2.0
+
+        lower.t_in[0] = -4.0
+        assert system.calculate_building_excess() == 4.0
+        upper.t_in[-1] = 6.0
+        assert system.calculate_building_excess() == 6.0
+
+        lower.min_eft = None
+        upper.max_eft = None
+        assert system.calculate_building_excess() == 0.0
+
+    def test_optimizer_sizes_selected_field_when_eft_limit_is_slack(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+        data = load_input_file(path)
+        data["buildings"]["building1"]["maximum_entering_fluid_temperature_c"] = 100.0
+        field = data["ground_heat_exchangers"]["ghe1"]
+        sizing = load_input_file(self.demos_path / "find_design_near_square_single_u_tube.json")
+        design = sizing["ground_heat_exchangers"]["ghe1"]["design"]
+        del field["fixed_borefield"]
+        field["design"] = design
+        field["borefield_layout_constraints"] = {"method": "near_square", "length_m": 10, "borehole_spacing_m": 5}
+        # One sizable field leaves the optimizer no direction to search.
+        for exhaustive_search in (True, False):
+            with self.subTest(exhaustive_search=exhaustive_search):
+                data["simulation_control"].update(
+                    search_method="nelder_mead", load_method="hybrid", exhaustive_search=exhaustive_search
+                )
+
+                system = GHEHPSystem(path, initialization_dict=copy.deepcopy(data))
+                system.size_and_simulate()
+
+                minimum_height = design["minimum_active_borehole_length_m"]
+                assert system.get_nbh_and_td() == (1, minimum_height, minimum_height)
+                assert system.calculate_building_excess() < 0.0
 
     def test_simulate_1_pipe_1_ghe_1_bldg_medium_constant_load_district(self):
         f_path_json = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_medium_constant_load_district.json"
@@ -1216,6 +1747,18 @@ class TestDistrictSys(GHEBaseTest):
         np.testing.assert_array_equal(building.cop_hp_htg[:3], 0.0)
         np.testing.assert_array_equal(building.cop_hp_clg[:3], 0.0)
 
+    def test_constant_cop_map_reports_the_power_used_for_ground_loads(self):
+        system = GHEHPSystem(self.demos_path / "simulate_1_pipe_1_ghe_1_sink_hx_1_bldg_district.json")
+        building = system.buildings[0]
+        building.htg_vals[:3] = [1000.0, 1000.0, 0.0]
+        building.clg_vals[:3] = [0.0, 500.0, 500.0]
+        building.generate_constant_cop_loads(ugt=20.0)
+        building.t_in[:3] = [5.0, 20.0, 35.0]
+        building.calc_energy()
+        np.testing.assert_allclose(building.loads, building.htg_vals - building.clg_vals - building.power_hp_tot)
+        assert building.cop_hp_htg[0] == building.cop_hp_htg[1]
+        assert building.cop_hp_clg[1] == building.cop_hp_clg[2]
+
     def test_fixed_heat_pump_cops_are_reported_for_active_modes(self):
         system = GHEHPSystem(self.demos_path / "simulate_2_pipe_3_ghe_6_bldg_district_HOURLY.json")
         building = system.buildings[0]
@@ -1388,3 +1931,53 @@ class TestDistrictSys(GHEBaseTest):
 
         assert system.network_branch_by_horizontal_id["horiz_supply_line"].id == "network_segment_9"
         assert system.network_branch_by_horizontal_id["horiz_return_line"].id == "network_segment_6"
+
+    def test_invalid_horizontal_connections_fail_input_validation(self):
+        demo = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_medium_constant_load_district.json"
+        for key, value, diagnostic in (
+            ("coupled_to_id", "missing", "coupled_to_id"),
+            ("coupled_to_id", "building1_to_ghe1_line", "itself"),
+            ("spacing_m", 0.75, "matching properties"),
+        ):
+            with self.subTest(key=key, value=value):
+                data = load_input_file(demo)
+                data["horizontal_piping"]["building1_to_ghe1_line"][key] = value
+                assert diagnostic in str(validate_input_data(data))
+                with pytest.raises(ValueError, match=diagnostic):
+                    GHEHPSystem(Path(), initialization_dict=data)
+
+        data = load_input_file(demo)
+        pipe = data["horizontal_piping"]["building1_to_ghe1_line"]["pipe"]
+        pipe["outer_diameter_m"] = pipe["inner_diameter_m"]
+        assert "inner_diameter_m below outer_diameter_m" in str(validate_input_data(data))
+
+    def test_reused_horizontal_model_is_valid_for_hydraulics_only(self):
+        data = load_input_file(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_medium_constant_load_district.json")
+        first, second = data["network"]["segments"]
+        second["thermal_model_id"] = first["thermal_model_id"]
+        assert "more than one branch" in str(validate_input_data(data))
+        data["simulation_control"]["horizontal_simulation_considered"] = False
+        assert validate_input_data(data) == []
+        system = GHEHPSystem(Path(), initialization_dict=data)
+        assert not system.network_branch_by_horizontal_id
+        diameter = data["horizontal_piping"][first["thermal_model_id"]]["pipe"]["inner_diameter_m"]
+        assert all(system.network_graph.branches[s["id"]].diameter == diameter for s in (first, second))
+
+    def test_district_preserves_case_distinct_station_ids(self):
+        data = load_input_file(self.demos_path / "simulate_1_pipe_3_ghe_6_bldg_district_HOURLY.json")
+        first, second, *_ = data["buildings"]
+        renamed = first.upper()
+        data = json.loads(json.dumps(data).replace(f'"{second}"', f'"{renamed}"'))
+        assert validate_input_data(data) == []
+        system = GHEHPSystem(Path(), initialization_dict=data)
+        assert system.component_by_id[first] is not system.component_by_id[renamed]
+        assert [c.name for c in system.components] == [s["component_id"] for s in data["network"]["stations"]]
+
+    def test_coordinate_history_preserves_field_named_name(self):
+        system = GHEHPSystem(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+        field = system.ground_heat_exchangers[0]
+        system.append_new_coordinates("first")
+        assert system.coordinate_locations[0] == {"name": "first", field.name: field.borefield_coordinates}
+        field.name = "name"
+        system.append_new_coordinates("second")
+        assert system.coordinate_locations[1] == {"__iteration_name": "second", "name": field.borefield_coordinates}

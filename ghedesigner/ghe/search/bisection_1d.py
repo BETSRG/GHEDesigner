@@ -11,6 +11,32 @@ from ghedesigner.media import Fluid, Grout, Soil
 from ghedesigner.utilities import borehole_spacing, check_bracket, eskilson_log_times, sign
 
 
+def cap_nested_domain(
+    coordinates_domain_nested: list, field_descriptors: list, max_boreholes: int | None
+) -> tuple[list, list]:
+    """Keep the layouts of each nested domain that are within max_boreholes, dropping nested domains left empty.
+
+    A nested search compares the largest layout of each nested domain, so a cap applied only to those would discard
+    every nested domain whose largest layout exceeds it, along with its smaller layouts.
+    """
+    if max_boreholes is None:
+        return coordinates_domain_nested, field_descriptors
+    capped_domains = []
+    capped_descriptors = []
+    for domain, descriptors in zip(coordinates_domain_nested, field_descriptors, strict=True):
+        kept = [index for index, coordinates in enumerate(domain) if len(coordinates) <= max_boreholes]
+        if kept:
+            capped_domains.append([domain[index] for index in kept])
+            capped_descriptors.append([descriptors[index] for index in kept])
+    if not capped_domains:
+        smallest = min(len(coordinates) for domain in coordinates_domain_nested for coordinates in domain)
+        raise ValueError(
+            f"No layout in the search domain has at most maximum_borehole_count {max_boreholes} boreholes. "
+            f"The smallest has {smallest}."
+        )
+    return capped_domains, capped_descriptors
+
+
 class Bisection1D:
     def __init__(
         self,
@@ -176,10 +202,16 @@ class Bisection1D:
     def search(self):
         x_l_idx = 0
 
-        # find upper bound that respects max_boreholes
+        # The domain grows with each index, so the last layout within max_boreholes bounds the search.
         if self.max_boreholes is not None:
             num_coordinates_in_each = [len(x) for x in self.coordinates_domain]
-            x_r_idx = [idx for idx, x in enumerate(num_coordinates_in_each) if x < self.max_boreholes][-1]
+            allowed = [idx for idx, x in enumerate(num_coordinates_in_each) if x <= self.max_boreholes]
+            if not allowed:
+                raise ValueError(
+                    f"No layout in the search domain has at most maximum_borehole_count {self.max_boreholes} "
+                    f"boreholes. The smallest has {min(num_coordinates_in_each)}."
+                )
+            x_r_idx = allowed[-1]
         else:
             x_r_idx = len(self.coordinates_domain) - 1
         x_max = x_r_idx
@@ -209,7 +241,7 @@ class Bisection1D:
         if check_bracket(sign(t_0_lower), sign(t_0_upper)):
             if self.disp:
                 print("Size between min and max of lower bound in domain.")
-            self.initialize_ghe(self.coordinates_domain[x_l_idx], self.max_height)
+            self.initialize_ghe(self.coordinates_domain[x_l_idx], self.max_height, self.fieldDescriptors[x_l_idx])
             self.at_minimum_size = True
             return x_l_idx, self.coordinates_domain[x_l_idx]
         elif check_bracket(sign(t_0_upper), sign(t_m1)):
@@ -287,37 +319,11 @@ class Bisection1D:
 
             i += 1
 
-        coordinates = self.coordinates_domain[i]
-
-        self.calculate_excess(coordinates, self.max_height, self.fieldDescriptors[i])
-        # Make sure the field being returned pertains to the index which is the
-        # closest to 0 but also negative (the maximum of all 0 or negative
-        # excess temperatures)
-        keys = list(self.calculated_temperatures.keys())
-        values = list(self.calculated_temperatures.values())
-
-        # theoretically, the biggest negative value should be the field that is just undersized
-        negative_excess_values = [v for v in values if v <= 0.0]
-        excess_of_interest = max(negative_excess_values)
-
-        # but some conditions don't yield this result
-        # adding a check here to ensure we pick the smallest field with
-        # negative excess temperature
-        num_bh = [len(self.coordinates_domain[x]) for x in keys]
-        sorted_num_bh, sorted_values = (list(t) for t in zip(*sorted(zip(num_bh, values))))
-        for _, val in zip(sorted_num_bh, sorted_values):
-            if val < 0:
-                if excess_of_interest != val:
-                    print(
-                        "Loads resulted in odd behavior requiring the selected field configuration \n"
-                        "to be reset to the smallest field with negative excess temperature. \n"
-                        "Please forward the inputs to the developers for investigation."
-                    )
-                excess_of_interest = val
-                break
-
-        idx = values.index(excess_of_interest)
-        selection_key = keys[idx]
+        # Choose the smallest evaluated field meeting both limits, including an exact match.
+        feasible = [idx for idx, excess in self.calculated_temperatures.items() if excess <= 0]
+        selection_key = min(
+            feasible, key=lambda idx: (len(self.coordinates_domain[idx]), self.calculated_temperatures[idx])
+        )
         self.initialize_ghe(
             self.coordinates_domain[selection_key], self.max_height, self.fieldDescriptors[selection_key]
         )

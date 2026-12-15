@@ -7,10 +7,11 @@ interface PathBrowserButtonProps {
   kind: "file" | "directory";
   currentPath: string;
   disabled?: boolean;
+  ariaLabel?: string;
   onSelect: (path: string) => void;
 }
 
-export function PathBrowserButton({ kind, currentPath, disabled, onSelect }: PathBrowserButtonProps) {
+export function PathBrowserButton({ kind, currentPath, disabled, ariaLabel, onSelect }: PathBrowserButtonProps) {
   const [browsing, setBrowsing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const target = kind === "file" ? "file" : "directory";
@@ -37,7 +38,7 @@ export function PathBrowserButton({ kind, currentPath, disabled, onSelect }: Pat
         type="button"
         className="button secondary path-browse-button"
         disabled={disabled || browsing}
-        aria-label={`Browse for ${target}`}
+        aria-label={ariaLabel ?? `Browse for ${target}`}
         onClick={() => void browse()}
       >
         {browsing ? <LoaderCircle className="spin" size={16} /> : <FolderOpen size={16} />}

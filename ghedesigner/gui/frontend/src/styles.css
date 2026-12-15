@@ -413,6 +413,10 @@ button {
   font-weight: 700;
 }
 
+.run-directory-field + .run-directory-field {
+  margin-top: 16px;
+}
+
 .path-picker {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

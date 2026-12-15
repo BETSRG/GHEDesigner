@@ -5,7 +5,7 @@
     "maximum_borehole_spacing_m": {
       "title": "Maximum borehole spacing",
       "type": "number",
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "format": "Meters",
       "description": "Maximum borehole-to-borehole spacing. Units: meters (m).",
       "x-unit": "m"
@@ -13,7 +13,7 @@
     "maximum_borehole_spacing_x_m": {
       "title": "Maximum borehole spacing in the x direction",
       "type": "number",
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "format": "Meters",
       "description": "Maximum borehole-to-borehole spacing in x-direction. Units: meters (m).",
       "x-unit": "m"
@@ -21,7 +21,7 @@
     "maximum_borehole_spacing_y_m": {
       "title": "Maximum borehole spacing in the y direction",
       "type": "number",
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "format": "Meters",
       "description": "Maximum borehole-to-borehole spacing in y-direction. Units: meters (m).",
       "x-unit": "m"
@@ -29,7 +29,7 @@
     "minimum_borehole_spacing_m": {
       "title": "Minimum borehole spacing",
       "type": "number",
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "format": "Meters",
       "description": "Minimum borehole-to-borehole spacing. Units: meters (m).",
       "x-unit": "m"
@@ -47,12 +47,13 @@
     "column_number": {
       "title": "CSV column number",
       "type": "integer",
-      "description": "Units: dimensionless."
+      "description": "Zero-based column index. A numeric first value in this column is the first hourly load. A text label is skipped as a header. Units: dimensionless.",
+      "x-unit": "1"
     },
     "thermal_conductivity_w_per_m_k": {
       "title": "Thermal conductivity",
       "type": "number",
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "format": "Watts/Meter-Kelvin",
       "description": "Thermal conductivity. Units: watts per meter-kelvin (W/m\u00b7K).",
       "x-unit": "W/(m*K)"
@@ -60,6 +61,7 @@
     "design_mass_flow_rate_kg_per_s": {
       "title": "Design mass flow rate",
       "type": "number",
+      "exclusiveMinimum": 0,
       "format": "Kilograms/Second",
       "description": "Design flow rate. Units: kilograms per second (kg/s).",
       "x-unit": "kg/s"
@@ -67,6 +69,7 @@
     "design_pressure_drop_pa": {
       "title": "Design pressure loss",
       "type": "number",
+      "minimum": 0,
       "format": "Pascals",
       "description": "Design pressure loss. Units: pascals (Pa).",
       "x-unit": "Pa"
@@ -75,12 +78,12 @@
       "title": "Load file path",
       "type": "string",
       "format": "file-path",
-      "description": "Path to a load data file on the computer running GHEDesigner."
+      "description": "Path to a load data file on the computer running GHEDesigner. The selected CSV column must contain exactly 8760 hourly values for a 365-day year."
     },
     "active_borehole_length_m": {
       "title": "Borehole active length",
       "type": "number",
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "format": "Meters",
       "description": "Length of each borehole. Units: meters (m).",
       "x-unit": "m"
@@ -99,7 +102,7 @@
       "type": "number",
       "minimum": 0,
       "format": "Pascals",
-      "description": "Building-side pressure loss while this mode operates, used for one-pipe building circulation-pump power. Units: pascals (Pa).",
+      "description": "Building equipment pressure loss while this mode operates. Units: pascals (Pa).",
       "x-unit": "Pa"
     },
     "fixed_cop_pump_efficiency_fraction": {
@@ -113,7 +116,7 @@
     "inner_diameter_m": {
       "title": "Pipe inner diameter",
       "type": "number",
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "format": "Meters",
       "description": "Inner diameter of pipe. Units: meters (m).",
       "x-unit": "m"
@@ -513,7 +516,7 @@
     "outer_diameter_m": {
       "title": "Pipe outer diameter",
       "type": "number",
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "format": "Meters",
       "description": "Outer diameter of pipe. Units: meters (m).",
       "x-unit": "m"
@@ -580,9 +583,9 @@
     "pump_efficiency_fraction": {
       "title": "Pump efficiency",
       "type": "number",
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "maximum": 1,
-      "description": "Pump efficiency as a decimal fraction (0-1). Units: dimensionless.",
+      "description": "Pump efficiency as a decimal fraction above 0 and at most 1. Units: dimensionless.",
       "x-unit": "1"
     },
     "performance_data": {
@@ -686,7 +689,7 @@
     "volumetric_heat_capacity_j_per_m3_k": {
       "title": "Volumetric heat capacity",
       "type": "number",
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "format": "Joules/Meter^3-Kelvin",
       "description": "Volumetric heat capacity. Units: joules per cubic meter-kelvin (J/m\u00b3\u00b7K).",
       "x-unit": "J/(m^3*K)"
@@ -1016,7 +1019,7 @@
             "inner_pipe_inner_diameter_m": {
               "title": "Inner pipe inside diameter",
               "type": "number",
-              "minimum": 0,
+              "exclusiveMinimum": 0,
               "format": "Meters",
               "description": "Inner pipe inner diameter. Units: meters (m).",
               "x-unit": "m"
@@ -1024,7 +1027,7 @@
             "inner_pipe_outer_diameter_m": {
               "title": "Inner pipe outside diameter",
               "type": "number",
-              "minimum": 0,
+              "exclusiveMinimum": 0,
               "format": "Meters",
               "description": "Inner pipe outer diameter. Units: meters (m).",
               "x-unit": "m"
@@ -1032,7 +1035,7 @@
             "outer_pipe_inner_diameter_m": {
               "title": "Outer pipe inside diameter",
               "type": "number",
-              "minimum": 0,
+              "exclusiveMinimum": 0,
               "format": "Meters",
               "description": "Outer pipe inner diameter. Units: meters (m).",
               "x-unit": "m"
@@ -1040,7 +1043,7 @@
             "outer_pipe_outer_diameter_m": {
               "title": "Outer pipe outside diameter",
               "type": "number",
-              "minimum": 0,
+              "exclusiveMinimum": 0,
               "format": "Meters",
               "description": "Outer pipe outer diameter. Units: meters (m).",
               "x-unit": "m"
@@ -1053,7 +1056,7 @@
             "inner_pipe_thermal_conductivity_w_per_m_k": {
               "title": "Inner-pipe thermal conductivity",
               "type": "number",
-              "minimum": 0,
+              "exclusiveMinimum": 0,
               "format": "Watts/Meter-Kelvin",
               "description": "Thermal conductivity of inner pipe. Units: watts per meter-kelvin (W/m\u00b7K).",
               "x-unit": "W/(m*K)"
@@ -1061,7 +1064,7 @@
             "outer_pipe_thermal_conductivity_w_per_m_k": {
               "title": "Outer-pipe thermal conductivity",
               "type": "number",
-              "minimum": 0,
+              "exclusiveMinimum": 0,
               "format": "Watts/Meter-Kelvin",
               "description": "Thermal conductivity of outer pipe. Units: watts per meter-kelvin (W/m\u00b7K).",
               "x-unit": "W/(m*K)"
@@ -1130,8 +1133,8 @@
         }
       },
       "dependencies": {
-        "reference_mass_flow": ["reference_pressure_drop"],
-        "reference_pressure_drop": ["reference_mass_flow"]
+        "reference_mass_flow_rate_kg_per_s": ["reference_pressure_drop_pa"],
+        "reference_pressure_drop_pa": ["reference_mass_flow_rate_kg_per_s"]
       },
       "required": ["type"],
       "additionalProperties": false
@@ -1494,6 +1497,13 @@
             "$ref": "#/$defs/load_source"
           }
         },
+        "if": { "required": ["total_load_source"] },
+        "then": {
+          "propertyNames": {
+            "not": { "enum": ["heating_load_source", "cooling_load_source"] },
+            "description": "Use total_load_source alone, or remove it and supply separate heating or cooling loads."
+          }
+        },
         "anyOf": [
           {
             "title": "Separate heating and cooling loads",
@@ -1602,7 +1612,7 @@
           "design_volumetric_flow_rate_per_borehole_l_per_s": {
             "title": "Design flow per borehole",
             "type": "number",
-            "minimum": 0,
+            "exclusiveMinimum": 0,
             "format": "Liters/Second",
             "description": "Volumetric design flow rate per borehole. Units: liters per second (L/s).",
             "x-unit": "L/s"
@@ -1691,6 +1701,7 @@
               "diameter_m": {
                 "title": "Diameter",
                 "type": "number",
+                "exclusiveMinimum": 0,
                 "format": "Meters",
                 "description": "Diameter of borehole. Units: meters (m).",
                 "x-unit": "m"
@@ -1765,13 +1776,13 @@
                   "borehole_count_x": {
                     "title": "Number of boreholes in the x direction",
                     "type": "integer",
-                    "minimum": 0,
+                    "minimum": 1,
                     "description": "Number of boreholes in the x direction of the field. Units: dimensionless."
                   },
                   "borehole_count_y": {
                     "title": "Number of boreholes in the y direction",
                     "type": "integer",
-                    "minimum": 0,
+                    "minimum": 1,
                     "description": "Number of boreholes in the y direction of the field. Units: dimensionless."
                   },
                   "borehole_spacing_x_m": {
@@ -2023,7 +2034,7 @@
                   "borehole_spacing_m": {
                     "title": "Coefficient b",
                     "type": "number",
-                    "minimum": 0,
+                    "exclusiveMinimum": 0,
                     "format": "Meters",
                     "description": "Borehole-to-borehole spacing. Units: meters (m).",
                     "x-unit": "m"
@@ -2080,7 +2091,7 @@
                   "minimum_borehole_spacing_m": {
                     "title": "Minimum row spacing",
                     "type": "number",
-                    "minimum": 0,
+                    "exclusiveMinimum": 0,
                     "format": "Meters",
                     "description": "The smallest minimum spacing that will be used to generate a RowWise field. Units: meters (m).",
                     "x-unit": "m"
@@ -2088,7 +2099,7 @@
                   "maximum_borehole_spacing_m": {
                     "title": "Maximum row spacing",
                     "type": "number",
-                    "minimum": 0,
+                    "exclusiveMinimum": 0,
                     "format": "Meters",
                     "description": "The largest minimum spacing that will be used to generate a RowWise field. Units: meters (m).",
                     "x-unit": "m"
@@ -2122,8 +2133,9 @@
                   "rotation_step_degrees": {
                     "title": "Row rotation increment",
                     "type": "number",
+                    "exclusiveMinimum": 0,
                     "format": "Degrees",
-                    "description": "Step size for field rotation search. Units: degrees (\u00b0).",
+                    "description": "Step size for field rotation search, above zero. Units: degrees (\u00b0).",
                     "x-unit": "degree"
                   },
                   "property_boundary_coordinates_m": {
@@ -2173,18 +2185,19 @@
               },
               "maximum_borehole_count": {
                 "title": "Maximum number of boreholes",
-                "type": "number",
-                "description": "Maximum number of boreholes in search. Optional. Applies to rectangular and near-square design algorithms. If unspecified, the search space will be bounded by the size of the GHE boundary. Units: dimensionless."
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of boreholes in search, inclusive. Optional. Applies to every layout method except rowwise, which sizes by spacing. If unspecified, the search space will be bounded by the size of the GHE boundary. Units: dimensionless."
               },
               "continue_if_design_unmet": {
                 "title": "Continue when design limits are unmet",
                 "type": "boolean",
-                "description": "Causes GHEDesigner to return the best available borehole field configuration rather than fail if design conditions are unmet."
+                "description": "Causes sizing to return the best available borehole field configuration rather than fail if design conditions are unmet. District sizing and parametric studies stop with an error if any sized field sets this to false and no design meets the building temperature limits."
               },
               "maximum_active_borehole_length_m": {
                 "title": "Maximum borehole active length",
                 "type": "number",
-                "minimum": 0,
+                "exclusiveMinimum": 0,
                 "format": "Meters",
                 "description": "Maximum height, or active length, of each borehole heat exchanger. Units: meters (m).",
                 "x-unit": "m"
@@ -2192,7 +2205,7 @@
               "minimum_active_borehole_length_m": {
                 "title": "Minimum borehole active length",
                 "type": "number",
-                "minimum": 0,
+                "exclusiveMinimum": 0,
                 "format": "Meters",
                 "description": "Minimum height, or active length, of each borehole heat exchanger. Units: meters (m).",
                 "x-unit": "m"
@@ -2341,7 +2354,7 @@
           "title": "Load time-step method",
           "type": "string",
           "enum": ["hybrid", "hourly", "load_aggregation_hourly"],
-          "description": "Load method used for simulations and sizing. HYBRID aggregates loads before GHE calculations; HOURLY uses hourly loads directly."
+          "description": "District load time-step method. Standalone sizing uses hybrid and may omit this setting."
         },
         "search_method": {
           "title": "System GHE search method",
@@ -2397,6 +2410,7 @@
             "horizontal_segments",
             "horizontal_simulation_considered"
           ],
+          "not": { "required": ["sizing_years"] },
           "additionalProperties": true
         },
         {
@@ -2409,6 +2423,7 @@
             }
           },
           "required": ["sizing_years"],
+          "not": { "required": ["simulation_years"] },
           "additionalProperties": true
         }
       ],
@@ -2537,5 +2552,35 @@
     }
   },
   "required": ["fluid", "soil", "ground_heat_exchangers", "schema_version"],
+  "if": { "required": ["network"] },
+  "then": {
+    "required": ["simulation_control"],
+    "properties": {
+      "simulation_control": {
+        "title": "Simulation controls",
+        "required": ["simulation_years"]
+      }
+    }
+  },
+  "else": {
+    "if": {
+      "required": ["ground_heat_exchangers"],
+      "properties": {
+        "ground_heat_exchangers": {
+          "title": "Ground heat exchangers",
+          "not": { "additionalProperties": { "required": ["fixed_borefield"] } }
+        }
+      }
+    },
+    "then": {
+      "required": ["simulation_control"],
+      "properties": {
+        "simulation_control": {
+          "title": "Simulation controls",
+          "required": ["sizing_years"]
+        }
+      }
+    }
+  },
   "additionalProperties": false
 }
