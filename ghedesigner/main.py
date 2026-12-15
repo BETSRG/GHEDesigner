@@ -195,7 +195,7 @@ def run_manager_from_cli(input_path, output_directory, validate_only, convert):
     if convert:
         if convert == "IDF":
             try:
-                write_idf(input_path)
+                write_idf(input_path, output_directory)
                 print("Output converted to IDF objects.")
                 sys.exit(0)
             except Exception as e:  # noqa: BLE001

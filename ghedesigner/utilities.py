@@ -251,50 +251,108 @@ def _numeric_csv_cell(value: str) -> float | str:
         return value
 
 
-def write_idf(summary_path: Path) -> None:
-    data = loads(summary_path.read_text())
+def _read_g_function_csv(path: Path) -> tuple[list[float], list[float]]:
+    """Read the ln(t/ts) and g columns of a g-function CSV, whose quoted header may contain commas."""
+    if path.exists() and not path.is_file():
+        raise ValueError(f"Expected a regular g-function CSV file at '{path}'.")
+    lntts_values: list[float] = []
+    g_values: list[float] = []
+    with path.open(newline="", encoding="utf-8-sig") as csv_file:
+        reader = csv.reader(csv_file, strict=True)
+        first_record = True
+        for row in reader:
+            if not row:
+                continue
+            # The historical and current writers use different column labels.
+            match [_numeric_csv_cell(cell) for cell in row[:2]]:
+                case [str(x), str(y)] if first_record and x.strip() and y.strip():
+                    first_record = False
+                    continue
+                case [float(lntts), float(g)] if isfinite(lntts) and isfinite(g):
+                    first_record = False
+                case _:
+                    raise ValueError(
+                        f"'{path}' line {reader.line_num} needs finite ln(t/ts) and g values (found {row[:2]})."
+                    )
+            if lntts_values and lntts <= lntts_values[-1]:
+                raise ValueError(f"'{path}' line {reader.line_num} needs a strictly increasing ln(t/ts) value.")
+            lntts_values.append(lntts)
+            g_values.append(g)
+    if not g_values:
+        raise ValueError(f"'{path}' contains no g-function values.")
+    return lntts_values, g_values
 
-    # assuming the g-function file lives next to the summary file path...
-    root_dir = summary_path.parent
-    g_function_path = root_dir / "Gfunction.csv"
-    g_function_arr = np.genfromtxt(g_function_path, delimiter=",")
 
-    nbh = data["ghe_system"]["number_of_boreholes"]
-    fluid_density = data["ghe_system"]["fluid_density"]["value"]
-    fluid_mdot = data["ghe_system"]["fluid_mass_flow_rate_per_borehole"]["value"]
+def _summary_g_function_name(summary_path: Path, data: dict) -> str:
+    """Name the g-function CSV written with a summary, such as Gfunction_B.csv for SimulationSummary_B.json."""
+    if "g_function_file" in data:
+        return Path(data["g_function_file"]).name
+    # Older summaries do not record the file; their writer used the summary's suffix.
+    prefix = "SimulationSummary"
+    suffix = summary_path.stem[len(prefix) :] if summary_path.stem.startswith(prefix) else ""
+    return f"Gfunction{suffix}.csv"
+
+
+def write_idf(summary_path: Path, output_directory: Path | None = None) -> None:
+    """Write out.idf to the requested directory or alongside the summary by default.
+
+    The g-function comes from the CSV named in the summary, which sits beside it.
+    """
+    if output_directory is None:
+        output_directory = summary_path.parent
+    idf_path = output_directory / "out.idf"
+    if summary_path.exists() and not summary_path.is_file():
+        raise ValueError(f"Expected a regular JSON summary at '{summary_path}'.")
+    data = loads(summary_path.read_text(encoding="utf-8-sig"))
+    g_function_path = summary_path.parent / _summary_g_function_name(summary_path, data)
+    check_output_paths(summary_path, [idf_path], protected_paths=[g_function_path])
+
+    # Older summaries record only the physical borefield, whose double U-tube or coaxial pipes the IDF cannot describe.
+    system_data = data.get("idf_system")
+    if system_data is None or "pipe_outer_diameter" not in system_data["pipe_geometry"]:
+        raise ValueError("This summary lacks U-tube properties for IDF export. Regenerate it from the original input.")
+    lntts_vals, g_vals = _read_g_function_csv(g_function_path)
+
+    nbh = system_data["number_of_boreholes"]
+    fluid_density = system_data["fluid_density"]["value"]
+    fluid_mdot = system_data["fluid_mass_flow_rate_per_borehole"]["value"]
     des_vdot = fluid_mdot * nbh / fluid_density
 
-    soil_k = data["ghe_system"]["soil_thermal_conductivity"]["value"]
-    soil_rho_cp = data["ghe_system"]["soil_volumetric_heat_capacity"]["value"] * 1000
+    soil_k = system_data["soil_thermal_conductivity"]["value"]
+    soil_rho_cp = system_data["soil_volumetric_heat_capacity"]["value"] * 1000
 
+    ground_model_type = "Site:GroundTemperature:Undisturbed:KusudaAchenbach"
+    ground_model_name = "GTM Name"
+    response_name = "Response Factors Name"
+    properties_name = "Vert Props Name"
     system = [
         ("GroundHeatExchanger:System", ""),
         ("GHE System Name", "Name"),
         ("Inlet Node Name", "Inlet Node Name"),
         ("Outlet Node Name", "Outlet Node Name"),
         (f"{des_vdot:0.3e}", "Design Flow Rate {m3/s}"),
-        ("Ground Temp Obj Type", "Undisturbed Ground Temperature Model Type"),
-        ("Ground Temp Obj Name", "Undisturbed Ground Temperature Model Name"),
+        (ground_model_type, "Undisturbed Ground Temperature Model Type"),
+        (ground_model_name, "Undisturbed Ground Temperature Model Name"),
         (f"{soil_k:0.3f}", "Ground Thermal Conductivity {W/m-K}"),
         (f"{soil_rho_cp:0.3e}", "Ground Thermal Heat Capacity {J/m3-K}"),
-        ("g-functions Obj Name", "GHE:Vertical:ResponseFactors Object Name"),
+        (response_name, "GHE:Vertical:ResponseFactors Object Name"),
     ]
 
-    bh_depth = data["ghe_system"]["borehole_buried_depth"]["value"]
-    bh_length = data["ghe_system"]["active_borehole_length"]["value"]
-    bh_dia = data["ghe_system"]["borehole_diameter"]["value"]
-    grout_k = data["ghe_system"]["grout_thermal_conductivity"]["value"]
-    grout_rho_cp = data["ghe_system"]["grout_volumetric_heat_capacity"]["value"] * 1000
-    pipe_k = data["ghe_system"]["pipe_thermal_conductivity"]["value"]
-    pipe_rho_cp = data["ghe_system"]["pipe_volumetric_heat_capacity"]["value"] * 1000
-    pipe_outer_dia = data["ghe_system"]["pipe_geometry"]["pipe_outer_diameter"]["value"]
-    pipe_inner_dia = data["ghe_system"]["pipe_geometry"]["pipe_inner_diameter"]["value"]
+    bh_depth = system_data["borehole_buried_depth"]["value"]
+    bh_length = system_data["active_borehole_length"]["value"]
+    bh_dia = system_data["borehole_diameter"]["value"]
+    grout_k = system_data["grout_thermal_conductivity"]["value"]
+    grout_rho_cp = system_data["grout_volumetric_heat_capacity"]["value"] * 1000
+    pipe_k = system_data["pipe_thermal_conductivity"]["value"]
+    pipe_rho_cp = system_data["pipe_volumetric_heat_capacity"]["value"] * 1000
+    pipe_outer_dia = system_data["pipe_geometry"]["pipe_outer_diameter"]["value"]
+    pipe_inner_dia = system_data["pipe_geometry"]["pipe_inner_diameter"]["value"]
     pipe_thickness = (pipe_outer_dia - pipe_inner_dia) / 2.0
-    shank_space = data["ghe_system"]["shank_spacing"]["value"] + pipe_outer_dia
+    shank_space = system_data["shank_spacing"]["value"] + pipe_outer_dia
 
     properties = [
         ("GroundHeatExchanger:Vertical:Properties", ""),
-        ("Vert Props Name", "Name"),
+        (properties_name, "Name"),
         (f"{bh_depth:0.2f}", "Depth of Top of Borehole {m}"),
         (f"{bh_length:0.2f}", "Borehole Length {m}"),
         (f"{bh_dia:0.4f}", "Borehole Diameter {m}"),
@@ -309,11 +367,11 @@ def write_idf(summary_path: Path) -> None:
 
     soil_density = 2500
     soil_cp = soil_rho_cp / soil_density
-    ugt = data["ghe_system"]["soil_undisturbed_ground_temp"]["value"]
+    ugt = system_data["soil_undisturbed_ground_temp"]["value"]
 
     ground_temps = [
-        ("Site:GroundTemperature:Undisturbed:KusudaAchenbach", ""),
-        ("GTM Name", "Name"),
+        (ground_model_type, ""),
+        (ground_model_name, "Name"),
         (f"{soil_k:0.2f}", "Soil Thermal Conductivity {W/m-K}"),
         (f"{soil_density:0.2f}", "Soil Density {kg/m3}"),
         (f"{soil_cp:0.2f}", "Soil Specific Heat {J/kg-K}"),
@@ -322,21 +380,19 @@ def write_idf(summary_path: Path) -> None:
         ("0", "Phase Shift of Minimum Surface Temperature {days}"),
     ]
 
-    ref_ratio = (bh_dia / 2.0) / bh_length
-    lntts_vals = g_function_arr[1:, 0]
-    g_vals = g_function_arr[1:, 1]
+    ref_ratio = system_data.get("g_function_reference_ratio", (bh_dia / 2.0) / bh_length)
 
     resp_factors = [
         ("GroundHeatExchanger:ResponseFactors", ""),
-        ("Response Factors Name", "Name"),
-        ("Vert Props Name", "GHE:Vertical:Properties Object Name"),
+        (response_name, "Name"),
+        (properties_name, "GHE:Vertical:Properties Object Name"),
         (f"{int(nbh)}", "Number of Boreholes"),
         (f"{ref_ratio:0.2e}", "G-Function Reference Ratio {dimensionless}"),
     ]
 
-    for idx in range(len(g_vals)):
-        resp_factors.append((f"{lntts_vals[idx]:0.3f}", f"g-Function Ln(T/Ts) Value {idx + 1}"))
-        resp_factors.append((f"{g_vals[idx]:0.3f}", f"g-Function g Value {idx + 1}"))
+    for idx, (log_time, g_value) in enumerate(zip(lntts_vals, g_vals), start=1):
+        resp_factors.append((str(log_time), f"g-Function Ln(T/Ts) Value {idx}"))
+        resp_factors.append((str(g_value), f"g-Function g Value {idx}"))
 
     s = ""
     s += write_idf_object(system)
@@ -347,8 +403,8 @@ def write_idf(summary_path: Path) -> None:
     s += "\n"
     s += write_idf_object(resp_factors)
 
-    idf_path = root_dir / "out.idf"
-    idf_path.write_text(s)
+    output_directory.mkdir(parents=True, exist_ok=True)
+    idf_path.write_text(s, encoding="utf-8")
 
 
 def check_arg_bounds(min_val: float, max_val: float, min_val_name: str, max_val_name: str) -> None:

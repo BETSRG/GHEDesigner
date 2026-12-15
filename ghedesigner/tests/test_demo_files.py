@@ -14,6 +14,7 @@ from pandas.testing import assert_frame_equal
 from ghedesigner.constants import HOURS_IN_YEAR
 from ghedesigner.district_system import GHEHPSystem
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
+from ghedesigner.ghe.manager import GroundHeatExchanger
 from ghedesigner.heat_pump_fixed_cop import HeatPumpFixedCOP
 from ghedesigner.main import run, run_manager_from_cli
 from ghedesigner.utilities import eskilson_log_times, get_building_loads, load_input_file
@@ -143,6 +144,21 @@ def test_blank_standalone_field_id_is_diagnosed_before_output(tmp_path: Path) ->
         assert result.exit_code == 1
         assert "non-whitespace" in result.output
     assert not (tmp_path / "results").exists()
+
+
+def test_cli_reads_utf8_bom_in_inputs_and_summaries(tmp_path: Path) -> None:
+    source = tmp_path / "model.json"
+    demo = Path(__file__).parents[2] / "demos" / "pre_designed_manual.json"
+    source.write_text(demo.read_text(), encoding="utf-8-sig")
+    runner = CliRunner()
+    for args in (["--validate-only", str(source)], [str(source), str(tmp_path)]):
+        result = runner.invoke(run_manager_from_cli, args)
+        assert result.exit_code == 0, result.output
+    summary = tmp_path / "SimulationSummary.json"
+    summary.write_text(summary.read_text(), encoding="utf-8-sig")
+    result = runner.invoke(run_manager_from_cli, ["--convert", "IDF", str(summary)])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "out.idf").is_file()
 
 
 @pytest.mark.parametrize("method", ["hybrid", "hourly", "load_aggregation_hourly"])
@@ -362,6 +378,131 @@ def test_fixed_field_protects_its_unused_load_csv(tmp_path: Path) -> None:
     assert csv_path.read_text() == "original\n"
 
 
+def test_idf_conversion_uses_requested_output_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    demo = Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json"
+    source = tmp_path / "design"
+    assert run(demo, source) == 0
+    args = ["--convert", "IDF", str(source / "SimulationSummary.json")]
+    runner = CliRunner()
+
+    result = runner.invoke(run_manager_from_cli, [*args, "exports/idf"])
+
+    assert result.exit_code == 0, result.output
+    assert not (source / "out.idf").exists()
+    exported = (tmp_path / "exports" / "idf" / "out.idf").read_bytes()
+    assert b"GroundHeatExchanger:ResponseFactors," in exported
+    fields = [line.split("!")[0] for line in exported.decode().splitlines()]
+    objects = {}
+    for block in "".join(fields).split(";"):
+        if block.strip():
+            kind, *values = (field.strip() for field in block.split(","))
+            objects[kind] = values
+    system = objects["GroundHeatExchanger:System"]
+    factors = objects["GroundHeatExchanger:ResponseFactors"]
+    assert system[5] == objects[system[4]][0]
+    assert system[8] == factors[0]
+    assert factors[1] == objects["GroundHeatExchanger:Vertical:Properties"][0]
+
+    result = runner.invoke(run_manager_from_cli, args)
+    assert result.exit_code == 0, result.output
+    assert (source / "out.idf").read_bytes() == exported
+
+
+def _idf_g_values(idf_path: Path) -> list[float]:
+    lines = idf_path.read_text().splitlines()
+    return [float(line.split("!")[0].strip(" ,;")) for line in lines if "!- g-Function g Value" in line]
+
+
+@pytest.mark.parametrize("records_file", [True, False], ids=["recorded-name", "legacy-suffix"])
+def test_idf_conversion_uses_the_summarys_g_function(tmp_path: Path, records_file: bool) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json"
+    assert run(demo, tmp_path) == 0
+    summary = loads((tmp_path / "SimulationSummary.json").read_text())
+    assert summary["g_function_file"] == "Gfunction.csv"
+    rows = list(csv.reader((tmp_path / "Gfunction.csv").open(newline="")))
+    # Design B has a distinct g-function; the unsuffixed file belongs to another design.
+    design_b = [rows[0], *([x, str(float(g) + 1.0), wall] for x, g, wall in rows[1:])]
+    with (tmp_path / "Gfunction_B.csv").open("w", newline="") as f:
+        csv.writer(f).writerows(design_b)
+    summary["g_function_file"] = "Gfunction_B.csv"
+    if not records_file:
+        del summary["g_function_file"]
+    (tmp_path / "SimulationSummary_B.json").write_text(dumps(summary))
+
+    result = CliRunner().invoke(
+        run_manager_from_cli, ["--convert", "IDF", str(tmp_path / "SimulationSummary_B.json"), str(tmp_path / "b")]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _idf_g_values(tmp_path / "b" / "out.idf") == [float(row[1]) for row in design_b[1:]]
+
+
+def test_idf_conversion_reads_quoted_g_function_headers(tmp_path: Path) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = load_input_file(demos / "find_design_near_square_single_u_tube.json")
+    data["ground_heat_exchangers"] = {"North, Loop": data["ground_heat_exchangers"]["ghe1"]}
+    input_path = tmp_path / "input.json"
+    input_path.write_text(dumps(data))
+    assert run(input_path, tmp_path / "design") == 0
+    with (tmp_path / "design" / "Gfunction.csv").open(newline="") as f:
+        header, *rows = csv.reader(f)
+    assert header[0] == "North, Loop: Log Time Ratio [-]"
+
+    result = CliRunner().invoke(
+        run_manager_from_cli, ["--convert", "IDF", str(tmp_path / "design" / "SimulationSummary.json"), str(tmp_path)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _idf_g_values(tmp_path / "out.idf") == [float(row[1]) for row in rows]
+
+
+def test_idf_conversion_preserves_headerless_and_close_time_points(tmp_path: Path) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "pre_designed_manual.json"
+    assert run(demo, tmp_path) == 0
+    csv_path = tmp_path / "Gfunction.csv"
+    csv_path.write_text("\n-12.34562,0.1234567\n-12.34561,0.7654321\n", encoding="utf-8-sig")
+    args = ["--convert", "IDF", str(tmp_path / "SimulationSummary.json")]
+    result = CliRunner().invoke(run_manager_from_cli, args)
+    assert result.exit_code == 0, result.output
+    exported = tmp_path / "out.idf"
+    assert _idf_g_values(exported) == [0.1234567, 0.7654321]
+    time_fields = [line.split("!")[0] for line in exported.read_text().splitlines() if "!- g-Function Ln" in line]
+    assert [float(field.strip(" ,")) for field in time_fields] == [-12.34562, -12.34561]
+
+    csv_path.write_text("ln(t/ts),g\n-12.34,1\n-12.34,2\n")
+    result = CliRunner().invoke(run_manager_from_cli, [*args, str(tmp_path / "invalid")])
+    assert result.exit_code == 1
+    assert "line 3 needs a strictly increasing" in result.output
+    assert not (tmp_path / "invalid").exists()
+
+
+@pytest.mark.parametrize(
+    ("bad_row", "message"),
+    [
+        ("abc,xyz,1", "line 3 needs finite ln(t/ts) and g values (found ['abc', 'xyz'])"),
+        ("-15.2,nan,1", "line 3 needs finite ln(t/ts) and g values (found ['-15.2', 'nan'])"),
+        ("-15.2", "line 3 needs finite ln(t/ts) and g values (found ['-15.2'])"),
+        (None, "contains no g-function values"),
+    ],
+    ids=["text", "nan", "short-row", "header-only"],
+)
+def test_idf_conversion_rejects_invalid_g_function_values(tmp_path: Path, bad_row: str | None, message: str) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "pre_designed_manual.json"
+    assert run(demo, tmp_path) == 0
+    lines = (tmp_path / "Gfunction.csv").read_text().splitlines()
+    lines = [lines[0]] if bad_row is None else [*lines[:2], bad_row, *lines[3:]]
+    (tmp_path / "Gfunction.csv").write_text("\n".join(lines) + "\n")
+
+    result = CliRunner().invoke(
+        run_manager_from_cli, ["--convert", "IDF", str(tmp_path / "SimulationSummary.json"), str(tmp_path / "idf")]
+    )
+
+    assert result.exit_code == 1
+    assert message in result.output
+    assert not (tmp_path / "idf" / "out.idf").exists()
+
+
 @pytest.mark.parametrize(
     ("demo", "blocked", "message"),
     [
@@ -489,6 +630,56 @@ def test_summaries_report_the_reynolds_number_in_each_u_tube(tmp_path: Path, arr
 
     assert system["reynolds_number"] == pytest.approx(expected)
     assert re.search(rf"Reynold's Number:\s+{round(expected)}\n", (tmp_path / "SimulationSummary.txt").read_text())
+
+
+def test_idf_conversion_requires_the_equivalent_u_tube_model(tmp_path: Path) -> None:
+    _size_small_double_u_tube_field(tmp_path)
+    summary_path = tmp_path / "SimulationSummary.json"
+    summary = loads(summary_path.read_text())
+    assert summary["idf_system"]["pipe_geometry"] != summary["ghe_system"]["pipe_geometry"]
+    # Summaries written before IDF export recorded the equivalent model describe only the physical double U-tube.
+    del summary["idf_system"]
+    summary_path.write_text(dumps(summary))
+
+    result = CliRunner().invoke(run_manager_from_cli, ["--convert", "IDF", str(summary_path)])
+
+    assert result.exit_code == 1
+    assert "Regenerate it from the original input" in result.output
+    assert not (tmp_path / "out.idf").exists()
+
+
+def test_idf_conversion_rejects_directory_target(tmp_path: Path) -> None:
+    demo = Path(__file__).parents[2] / "demos" / "pre_designed_manual.json"
+    assert run(demo, tmp_path) == 0
+    (tmp_path / "idf" / "out.idf").mkdir(parents=True)
+
+    result = CliRunner().invoke(
+        run_manager_from_cli, ["--convert", "IDF", str(tmp_path / "SimulationSummary.json"), str(tmp_path / "idf")]
+    )
+
+    assert result.exit_code == 1
+    assert "out.idf' is a directory" in result.output
+
+
+@pytest.mark.parametrize("directory", [None, "exports"])
+def test_idf_conversion_preserves_its_input(tmp_path: Path, directory: str | None) -> None:
+    summary = tmp_path / "SimulationSummary.json"
+    summary.write_text("{}")
+    args = ["--convert", "IDF", str(summary)]
+    destination = tmp_path
+    if directory is not None:
+        destination = tmp_path / directory
+        destination.mkdir()
+        args.append(str(destination))
+    target = destination / "out.idf"
+    target.hardlink_to(summary)
+    original = summary.read_bytes()
+
+    result = CliRunner().invoke(run_manager_from_cli, args)
+
+    assert result.exit_code == 1
+    assert "would overwrite input file" in result.output
+    assert summary.read_bytes() == original
 
 
 def test_fixed_field_with_one_building_exports_same_g_function(tmp_path: Path) -> None:
@@ -1655,6 +1846,41 @@ def test_pre_designed_ghe_exports_joined_time_grid(tmp_path: Path, height: float
     np.testing.assert_array_equal(log_time[long_time_rows], long_times)
     np.testing.assert_array_equal(fluid_g[long_time_rows], wall_g[long_time_rows])
     assert fluid_g[0] != wall_g[0]
+
+
+@pytest.mark.parametrize(
+    "pipe_demo",
+    [
+        "find_design_near_square_coaxial.json",
+        "find_design_near_square_double_u_tube.json",
+        "find_design_bi_rectangle_double_u_tube_series.json",
+    ],
+    ids=["coaxial", "double-u-parallel", "double-u-series"],
+)
+def test_fixed_field_g_function_matches_simulation_pipe_model(tmp_path: Path, pipe_demo: str) -> None:
+    demos = Path(__file__).parents[2] / "demos"
+    data = loads((demos / "pre_designed_manual.json").read_text())
+    field = data["ground_heat_exchangers"]["ghe1"]
+    field["pipe"] = loads((demos / pipe_demo).read_text())["ground_heat_exchangers"]["ghe1"]["pipe"]
+    input_path = tmp_path / "fixed_field.json"
+    input_path.write_text(dumps(data))
+
+    assert run(input_path, tmp_path) == 0
+    exported = np.loadtxt(tmp_path / "Gfunction.csv", delimiter=",", skiprows=1)
+
+    manager = GroundHeatExchanger.init_from_dictionary(field, data["fluid"], data["soil"])
+    manager.ghe_setup(field)
+    manager.initialize_pre_designed_ghe()
+    ghe = manager.current_ghe
+    assert ghe is not None
+    fluid_g, wall_g = ghe.grab_g_function(ghe.b_spacing / ghe.bhe.borehole.H)
+    np.testing.assert_allclose(exported, np.column_stack((fluid_g.x, fluid_g.y, wall_g.y)), equal_nan=False)
+    result = CliRunner().invoke(run_manager_from_cli, ["--convert", "IDF", str(tmp_path / "SimulationSummary.json")])
+    assert result.exit_code == 0, result.output
+    props = loads((tmp_path / "SimulationSummary.json").read_text())["idf_system"]
+    assert props["number_of_boreholes"] == ghe.nbh
+    assert props["pipe_geometry"]["pipe_outer_diameter"]["value"] == pytest.approx(2 * ghe.bhe_eq.pipe.r_out)
+    assert props["grout_thermal_conductivity"]["value"] == pytest.approx(ghe.bhe_eq.grout.k)
 
 
 @pytest.mark.parametrize("demo_file_path", get_test_input_files(), ids=lambda f: "Demo: " + f.stem)

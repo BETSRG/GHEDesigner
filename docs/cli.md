@@ -67,8 +67,17 @@ ghedesigner --validate-only demos/find_design_rectangle_single_u_tube.json
 Input files must use schema version 3. See the [input schema guide](input-schema.md) for the current field names, units,
 and workflow-specific sections.
 
-Convert a GHEDesigner simulation summary output to EnergyPlus IDF objects:
+To convert a GHEDesigner simulation summary to EnergyPlus IDF objects, keep its g-function CSV beside the summary.
+Each summary records that file's name in `g_function_file`. Summaries without it use the summary's suffix, so
+`SimulationSummary_B.json` reads `Gfunction_B.csv`. The converter accepts g-function CSVs with or without a header.
+It preserves the numeric precision of each response factor and requires strictly increasing log time ratios.
+The following command creates `./energyplus/out.idf`. Omitting the output directory writes `out.idf` beside the
+summary.
+
+Fixed-field and sized summaries support IDF conversion. Coaxial and double-U-tube fields export the equivalent
+single-U-tube borehole properties calculated by GHEDesigner, which summaries record in `idf_system`. Regenerate older
+summaries without it from the original input; their physical double U-tube or coaxial pipes cannot be exported.
 
 ```bash
-ghedesigner --convert IDF path/to/SimulationSummary.json
+ghedesigner --convert IDF path/to/SimulationSummary.json ./energyplus
 ```
