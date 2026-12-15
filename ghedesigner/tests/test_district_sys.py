@@ -112,6 +112,52 @@ class TestDistrictSys(GHEBaseTest):
         assert ghx.aggregator.response_ages[0] == pytest.approx(2.0 * 3600.0)
         assert history_term == pytest.approx(-1.0)
 
+    def test_field_load_history_survives_shutdown_and_restarts_for_each_design(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+        for method in ("hourly", "load_aggregation_hourly"):
+            with self.subTest(method=method):
+                data = load_input_file(path)
+                data["simulation_control"].update(load_method=method, constant_cop=True)
+                data["network"]["mass_flow_control"]["minimum_distribution_mass_flow_rate_kg_per_s"] = 0.0
+                del data["ground_heat_exchangers"]["ghe1"]["circulation_pump"]
+                system = GHEHPSystem(path, data)
+                system.num_timesteps = 5
+                building = system.buildings[0]
+                building.htg_vals[:5] = [4000, 0, 4000, 0, 4000]
+                building.clg_vals[:5] = [0, 3000, 3000, 0, 0]
+                field = system.ground_heat_exchangers[0]
+                for _ in range(2):
+                    system.solve_system()
+                    assert field.m_ghe_array[3] == field.q_ghe[3] == 0
+                    q = building.loads[:5] / (field.nbh * field.height)
+                    np.testing.assert_allclose(field.q_ghe[:5], q, atol=1e-9)
+                    response = field.g(np.log(3600 * np.arange(5, 0, -1) / field.ts)) * field.two_pi_k_recip
+                    first_mean = field.tg - q[0] * (response[-1] + field.bh_effective_resist)
+                    assert field.t_mean[0] == pytest.approx(first_mean, abs=1e-9)
+                    mean = field.tg - np.diff(q, prepend=0) @ response - q[-1] * field.bh_effective_resist
+                    assert field.t_mean[4] == pytest.approx(mean, abs=1e-9)
+                    # A previous full-length candidate can leave nonzero loads in the final slot.
+                    field.q_ghe[-1] = 100.0
+
+    def test_sizing_trials_restart_heat_exchanger_controls_and_heat_pump_flow(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_hx_1_bldg_district.json"
+        data = load_input_file(path)
+        ground = data["soil"]["undisturbed_ground_temperature_c"]
+        data["source_sink_heat_exchangers"]["hx1"].update(
+            cut_in_temperature_c=ground - 0.01, cut_out_temperature_c=ground + 0.01
+        )
+        system = GHEHPSystem(path, data)
+        system.num_timesteps = 2
+        system.solve_system()
+        exchanger = system.heat_exchangers[0]
+        building = system.buildings[0]
+        assert list(exchanger.operating[:2]) == [False, True]
+        flow = building.m_flow[:2].copy()
+        system.solve_system()
+        assert exchanger.control_t_in[0] == ground
+        assert list(exchanger.operating[:2]) == [False, True]
+        np.testing.assert_allclose(building.m_flow[:2], flow, rtol=0, atol=1e-12)
+
     def test_stagnant_horizontal_segments_balance_ground_heat_with_storage(self):
         path = self.demos_path / "simulate_1_pipe_3_ghe_6_bldg_district_LOADAGGHOURLY_horizontal.json"
         data = load_input_file(path)

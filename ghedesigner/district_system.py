@@ -1149,32 +1149,31 @@ class GHX(BaseSimComp):
             raise IndexError("Timestep index error")
         # Compute contributions from all previous steps
 
+        previous_load = self.q_ghe[idx_timestep - 2] if idx_timestep > 1 else 0.0
         if getattr(self, "load_method", "hourly") == "load_aggregation_hourly":
             if idx_timestep > IDX_COMPARISON_OFFSET_1:
                 dt_sec = (self.time_array[idx_timestep - 1] - self.time_array[idx_timestep - 2]) * SEC_IN_HR
-                self.aggregator.shift_and_add(self.q_ghe[idx_timestep - 2], dt_sec, idx_timestep)
+                self.aggregator.shift_and_add(previous_load, dt_sec, idx_timestep)
                 dq_b = self.aggregator.get_step_changes()
                 values = np.dot(dq_b * self.two_pi_k_recip, self.g_agg)
             else:
+                self.aggregator.clear_history()
                 values = 0.0
 
-        else:
-            if idx_timestep > IDX_COMPARISON_OFFSET_2:
-                self.dq[idx_timestep - 2] -= self.q_ghe[idx_timestep - 3] * self.two_pi_k_recip
-            if idx_timestep > IDX_COMPARISON_OFFSET_1:
-                self.dq[idx_timestep - 2] += self.q_ghe[idx_timestep - 2] * self.two_pi_k_recip
-                if self.constant_time_step:  # Handles hourly (or other constant timesteps)
-                    values = np.dot(self.dq[0 : idx_timestep - 1], self.gfunction_evals[-idx_timestep:-1])
-                else:  # Handles hybrid (or other uneven timesteps)
-                    gfunction_evals = self.g(
-                        np.log(
-                            (self.time_array[idx_timestep] - self.time_array[0 : idx_timestep - 1])
-                            / (self.ts / SEC_IN_HR)
-                        )
+        elif idx_timestep > IDX_COMPARISON_OFFSET_1:
+            prior_load = self.q_ghe[idx_timestep - 3] if idx_timestep > IDX_COMPARISON_OFFSET_2 else 0.0
+            self.dq[idx_timestep - 2] = (previous_load - prior_load) * self.two_pi_k_recip
+            if self.constant_time_step:  # Handles hourly (or other constant timesteps)
+                values = np.dot(self.dq[0 : idx_timestep - 1], self.gfunction_evals[-idx_timestep:-1])
+            else:  # Handles hybrid (or other uneven timesteps)
+                gfunction_evals = self.g(
+                    np.log(
+                        (self.time_array[idx_timestep] - self.time_array[0 : idx_timestep - 1]) / (self.ts / SEC_IN_HR)
                     )
-                    values = np.dot(self.dq[0 : idx_timestep - 1], gfunction_evals)
-            else:
-                values = 0
+                )
+                values = np.dot(self.dq[0 : idx_timestep - 1], gfunction_evals)
+        else:
+            values = 0
 
         self.total_values_ghe[idx_timestep - 1] = values
 
@@ -1182,7 +1181,7 @@ class GHX(BaseSimComp):
         self.history_terms[idx_timestep] = (
             self.ghe_manager.soil.ugt
             - self.total_values_ghe[idx_timestep - 1]
-            + (self.q_ghe[idx_timestep - 2] * self.two_pi_k_recip * self.step_gfunction_evals[idx_timestep - 1])
+            + (previous_load * self.two_pi_k_recip * self.step_gfunction_evals[idx_timestep - 1])
         )
 
         return self.history_terms[idx_timestep]
@@ -2202,7 +2201,6 @@ class GHEHPSystem:
                 pass
 
         self._initialize_network_thermal_state()
-        self._initialize_network_thermal_state()
 
     def _initialize_network_thermal_state(self) -> None:
         """Allocate thermal unknowns for the compiled network."""
@@ -2914,6 +2912,8 @@ class GHEHPSystem:
         network_flow_abs = abs(network_flow)
         recirculation_flow = max(0.0, thermal_flow - network_flow_abs)
 
+        # Advance the previous interval's load even when circulation stops in the current interval.
+        history_term = ghe.calc_history_term(idx_timestep) if not ghe.is_bypassed else 0.0
         if thermal_flow <= FLOW_TOLERANCE:
             equations = [
                 ({upstream_index: 1.0, outlet_index: -1.0}, 0.0),
@@ -2924,7 +2924,6 @@ class GHEHPSystem:
         else:
             if ghe.c_n is None or ghe.height is None:
                 raise ValueError(f"GHE '{ghe.ID}' thermal parameters were not initialized.")
-            history_term = ghe.calc_history_term(idx_timestep)
             equations = [
                 (
                     {
@@ -3250,7 +3249,14 @@ class GHEHPSystem:
         t_start = time.perf_counter()
         self.nbh_total = sum(ghe.nbh for ghe in self.ground_heat_exchangers)
         average_ugt = sum(ghe.ghe_manager.soil.ugt * ghe.nbh / self.nbh_total for ghe in self.ground_heat_exchangers)
+        # The first control and stagnant-node calculations read slot zero before overwriting it.
+        for temperatures in self.network_node_temperatures.values():
+            temperatures[0] = average_ugt
+        for exchanger in self.heat_exchangers:
+            exchanger.t_in[0] = average_ugt
+            exchanger.was_running_last_time = False
         for building in self.buildings:
+            building.t_in[0] = average_ugt
             building.update_cp(self.fluid.cp)
             if self.constant_cop:
                 building.generate_constant_cop_loads(average_ugt)
