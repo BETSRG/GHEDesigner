@@ -52,6 +52,6 @@ In the one-pipe design-point check, 1 kg/s flows through the exchanger and its p
 
 In the Baltimore two-pipe case, each building pump supplies the governing heat pump's 25 kPa equipment loss plus the signed pressure rise between the supply and return taps. The check uses a minimum pump rise of zero and the network pump's wire-to-water efficiency. The building pumps consume 6,117.605 kWh and the field pumps consume 3,035.362 kWh, giving 9,152.967 kWh of pumping for the year.
 
-A separate pipe check compares the pressure drop in both flow directions with the signed Poiseuille prediction at a Reynolds number of 0.1.
+In the low-flow check, water moves at 1 cm/s through a 100 m pipe with a 50 mm inside diameter. This gives a Reynolds number of 500, well within the laminar range. The test checks that the pressure falls by 12.8 Pa from inlet to outlet in either flow direction.
 
 These checks establish numerical conservation and reporting consistency for the listed cases. Calibration against measured plant performance is a separate validation task.

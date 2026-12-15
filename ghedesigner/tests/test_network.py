@@ -39,7 +39,7 @@ def test_closed_exchanger_bypass_preserves_full_device_pressure_drop() -> None:
     assert branches["pump"].pump_power == pytest.approx(56.0)
 
 
-@pytest.mark.parametrize("reynolds", [-0.1, 0.0, 0.1, 1000.0])
+@pytest.mark.parametrize("reynolds", [-500.0, 0.0, 500.0, 1000.0, pytest.param(0.1, id="near-zero-flow")])
 def test_laminar_pipe_pressure_drop_matches_poiseuille(reynolds: float) -> None:
     pipe = NetworkBranch("pipe", BranchType.PIPE, "a", "b", length=100, diameter=0.05)
     viscosity, density = 0.001, 1000.0
