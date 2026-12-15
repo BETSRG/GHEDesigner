@@ -24,6 +24,10 @@ class GHEDesignerBoreholeBase:
         self.fluid = fluid
         self.borehole = borehole
 
+    def u_tube_mass_flow_rate(self) -> float:
+        """Return the mass flow rate through one U-tube in kg/s."""
+        return self.m_flow_borehole
+
     @abstractmethod
     def calc_effective_borehole_resistance(self) -> float:
         pass

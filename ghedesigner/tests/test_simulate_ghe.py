@@ -1,4 +1,5 @@
 from math import log
+from types import SimpleNamespace
 
 from ghedesigner.constants import SEC_IN_HR, TWO_PI
 from ghedesigner.enums import BHType, TimestepType
@@ -168,9 +169,13 @@ class TestGHE(GHEBaseTest):
         )
 
         # Each timestep has a before and an after row in TimeDependentValues.csv.
-        header, _, pulse_end, _, recovery_end = _get_loading_data(ghe, "GHE")[:5]
+        header, pulse_start, pulse_end, recovery_start, recovery_end = _get_loading_data(ghe, "GHE")[:5]
         fluid_column = header.index("GHE: Exiting Fluid Temperature [C]")
         wall_column = header.index("GHE: Borehole Wall Temperature [C]")
+        for column in (wall_column, fluid_column):
+            self.assertEqual(pulse_start[column], self.soil.ugt)
+            self.assertEqual(recovery_start[column], pulse_end[column])
+
         self.assertAlmostEqual(pulse_end[fluid_column], self.soil.ugt + scale * g(t1) + fluid_offset)
         self.assertAlmostEqual(recovery_end[fluid_column], self.soil.ugt + scale * (g(t2) - g(t1)))
         self.assertAlmostEqual(pulse_end[wall_column], self.soil.ugt + scale * g_bhw(t1))
@@ -391,3 +396,22 @@ class TestGHE(GHEBaseTest):
             delta=0.1,
             label="coaxial sized borehole height",
         )
+
+
+def test_time_dependent_values_report_each_applied_load():
+    borehole = SimpleNamespace(H=100.0)
+    ghe = SimpleNamespace(
+        times=[1.0, 2.0, 3.0],
+        dTb=[0.5, 0.75, 0.25],
+        hp_eft=[20.0, 21.0, 19.0],
+        loading=[3000.0, -1000.0, 2000.0],
+        nbh=2,
+        bhe=SimpleNamespace(borehole=borehole, soil=SimpleNamespace(ugt=10.0)),
+    )
+
+    _, *rows = _get_loading_data(ghe, "GHE")
+
+    # Before and after rows alternate; the solver applies loading[i] during the step ending at times[i].
+    assert [row[2] for row in rows] == [3000.0, -1000.0, -1000.0, 2000.0, 2000.0, 0]
+    assert [row[3] for row in rows] == [15.0, -5.0, -5.0, 10.0, 10.0, 0]
+    assert [row[4] for row in rows[::2]] == [10.0, 10.5, 10.75]

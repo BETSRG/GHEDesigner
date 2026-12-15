@@ -1,4 +1,5 @@
-from math import floor
+from collections.abc import Iterable
+from math import ceil, floor
 
 from ghedesigner.constants import HRS_IN_DAY
 
@@ -46,3 +47,24 @@ def ghe_time_convert(hours: int) -> tuple[int, int, int]:
     day = floor(hr_into_month / HRS_IN_DAY) + 1
     hour_in_day = (hr_into_month % HRS_IN_DAY) + 1
     return month + 1, day, int(hour_in_day)
+
+
+def monthly_temperature_summary(
+    times: Iterable[float], d_tb: Iterable[float], hp_eft: Iterable[float], ugt: float
+) -> list[list[float]]:
+    """
+    Summarize each simulated month as [month number, wall temperature at month end, max EFT, min EFT].
+
+    A sample at time t describes the step that ends at t, so a month-end sample such as t = 744 h belongs to month 1.
+    """
+    rows: list[list[float]] = []
+    for t, tb, eft in zip(times, d_tb, hp_eft):
+        month = ceil(hours_to_month(t))
+        if rows and rows[-1][0] == month:
+            row = rows[-1]
+            row[1] = ugt + tb
+            row[2] = max(row[2], eft)
+            row[3] = min(row[3], eft)
+        else:
+            rows.append([month, ugt + tb, eft, eft])
+    return rows

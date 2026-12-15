@@ -13,6 +13,7 @@ from ghedesigner.district_system import DesignUnmetError, GHEHPSystem
 from ghedesigner.enums import TimestepType
 from ghedesigner.ghe.manager import GroundHeatExchanger
 from ghedesigner.heat_pump_fixed_cop import HeatPumpFixedCOP
+from ghedesigner.output.json_serializer import JsonSerializer
 from ghedesigner.output.manager import OutputManager
 from ghedesigner.utilities import (
     LoadCsvError,
@@ -63,8 +64,17 @@ def _run_validated_input(input_file_path: Path, output_directory: Path) -> int:
                 soil_inputs=full_inputs["soil"],
             )
             if "fixed_borefield" in ghe_dict:
-                log_time, fluid_g, wall_g = ghe.get_g_function(ghe_dict)
-                OutputManager.just_write_g_function(ghe_output_directory, log_time, fluid_g, wall_g, ghe_name)
+                ghe.ghe_setup(ghe_dict)
+                field = ghe.initialize_pre_designed_ghe()
+                fluid_g, wall_g = field.grab_g_function(field.b_spacing / field.bhe.borehole.H)
+                OutputManager.just_write_g_function(
+                    ghe_output_directory,
+                    fluid_g.x,
+                    fluid_g.y,
+                    wall_g.y,
+                    ghe_name,
+                    idf_system=JsonSerializer.system_properties(field, equivalent=True),
+                )
                 continue
 
             ghe_dict["name"] = ghe_name

@@ -15,6 +15,21 @@ from ghedesigner.output.text_serializer import TextSerializer
 from ghedesigner.utilities import write_json
 
 
+def standalone_output_paths(directory: Path, *, fixed_field: bool, file_suffix: str = "") -> dict[str, Path]:
+    paths = {
+        "summary": directory / f"SimulationSummary{file_suffix}.json",
+        "g_function": directory / f"Gfunction{file_suffix}.csv",
+    }
+    if not fixed_field:
+        paths.update(
+            text_summary=directory / f"SimulationSummary{file_suffix}.txt",
+            timesteps=directory / f"TimeDependentValues{file_suffix}.csv",
+            borefield=directory / f"BoreFieldData{file_suffix}.csv",
+            loads=directory / f"Loadings{file_suffix}.csv",
+        )
+    return paths
+
+
 def _get_borehole_location_data(ghe: GHE, object_name: str) -> list[list[Any]]:
     header = [
         csv_columns.output_column(object_name, "Borehole X Coordinate", "m"),
@@ -69,33 +84,35 @@ def _get_loading_data(ghe: GHE, object_name: str) -> list[list[Any]]:
     ]
 
     n = len(times)
+    wall_temperature = fluid_temperature = ugt
     for i, t in enumerate(times):
         month = hours_to_month(t)
 
-        # "Before time" row (uses current loading; Tb/EFT from previous index)
-        q_before = loading[i] if loading is not None and i > 1 else 0
+        # "Before time" row: the load applied during the step ending at t, with the step's starting temperatures.
+        q_before = loading[i] if loading is not None else 0
         rows.append(
             [
                 t,
                 month,
                 q_before,
-                (q_before / denom) if i > 1 else 0,
-                # TODO The next two lines wrap to the last element when i==0, it's not clear if that's intentional
-                ugt + d_tb[i - 1],
-                hp_eft[i - 1],
+                q_before / denom,
+                wall_temperature,
+                fluid_temperature,
             ]
         )
 
         # "After time" row (uses next loading; current Tb/EFT)
         q_after = loading[i + 1] if loading is not None and (i + 1) < n else 0
+        wall_temperature = ugt + d_tb[i]
+        fluid_temperature = hp_eft[i]
         rows.append(
             [
                 t,
                 month,
                 q_after,
                 (q_after / denom) if q_after else 0,
-                ugt + d_tb[i],
-                hp_eft[i],
+                wall_temperature,
+                fluid_temperature,
             ]
         )
 
@@ -137,14 +154,20 @@ class OutputManager:
         g_values: ndarray,
         g_bhw_values: ndarray,
         object_name: str = "GHE",
+        *,
+        idf_system: dict[str, Any] | None = None,
     ) -> None:
         output_directory.mkdir(parents=True, exist_ok=True)
-        summary = {
+        paths = standalone_output_paths(output_directory, fixed_field=True)
+        summary: dict[str, Any] = {
             "log_time": log_time.tolist(),
             "g_values": g_values.tolist(),
             "g_bhw_values": g_bhw_values.tolist(),
         }
-        write_json(output_directory / "SimulationSummary.json", summary)
+        if idf_system is not None:
+            summary["idf_system"] = idf_system
+        summary["g_function_file"] = paths["g_function"].name
+        write_json(paths["summary"], summary)
         rows = [
             [
                 csv_columns.output_column(object_name, "Log Time Ratio", "-"),
@@ -153,7 +176,7 @@ class OutputManager:
             ],
             *zip(log_time, g_values, g_bhw_values),
         ]
-        with open(output_directory / "Gfunction.csv", "w", newline="") as f:
+        with paths["g_function"].open("w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows(rows)
 
     def set_design_data(
@@ -180,6 +203,7 @@ class OutputManager:
         tracker = self.design.searchTracker
 
         output_directory.mkdir(parents=True, exist_ok=True)
+        paths = standalone_output_paths(output_directory, fixed_field=False, file_suffix=file_suffix)
 
         # Text summary
         txt = TextSerializer.summary_text(
@@ -192,19 +216,19 @@ class OutputManager:
             ghe,
             tracker,
         )
-        (output_directory / f"SimulationSummary{file_suffix}.txt").write_text(txt)
+        paths["text_summary"].write_text(txt, encoding="utf-8")
 
         # CSVs
-        with open(output_directory / f"TimeDependentValues{file_suffix}.csv", "w", newline="") as f:
+        with paths["timesteps"].open("w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows(_get_loading_data(ghe, self.object_name))
 
-        with open(output_directory / f"BoreFieldData{file_suffix}.csv", "w", newline="") as f:
+        with paths["borefield"].open("w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows(_get_borehole_location_data(ghe, self.object_name))
 
-        with open(output_directory / f"Loadings{file_suffix}.csv", "w", newline="") as f:
+        with paths["loads"].open("w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows(_get_hourly_loading_data(ghe, self.object_name))
 
-        with open(output_directory / f"Gfunction{file_suffix}.csv", "w", newline="") as f:
+        with paths["g_function"].open("w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows(_get_g_function_data(ghe, self.object_name))
 
         # JSON summary
@@ -219,7 +243,8 @@ class OutputManager:
             self.load_method,
         )
 
-        with open(output_directory / f"SimulationSummary{file_suffix}.json", "w", newline="") as f:
+        obj["g_function_file"] = paths["g_function"].name
+        with paths["summary"].open("w", newline="", encoding="utf-8") as f:
             f.write(dumps(obj, indent=2))
 
     def write_presized_output_files(
@@ -239,12 +264,12 @@ class OutputManager:
             self.author,
             self.time,
             ghe,
-            "none",
+            [],
         )
-        (output_directory / f"SimulationSummary{file_suffix}.txt").write_text(txt)
+        (output_directory / f"SimulationSummary{file_suffix}.txt").write_text(txt, encoding="utf-8")
 
-        with open(output_directory / f"BoreFieldData{file_suffix}.csv", "w", newline="") as f:
+        with open(output_directory / f"BoreFieldData{file_suffix}.csv", "w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows(_get_borehole_location_data(ghe, self.object_name))
 
-        with open(output_directory / f"Gfunction{file_suffix}.csv", "w", newline="") as f:
+        with open(output_directory / f"Gfunction{file_suffix}.csv", "w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows(_get_g_function_data(ghe, self.object_name))

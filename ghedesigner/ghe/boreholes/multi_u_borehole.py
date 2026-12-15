@@ -169,6 +169,10 @@ class MultipleUTube(GHEDesignerBoreholeWithMultiplePipes):
 
         self.calc_fluid_pipe_resistance()
 
+    def u_tube_mass_flow_rate(self) -> float:
+        """Return the mass flow rate through one U-tube in kg/s: parallel U-tubes split the borehole flow."""
+        return self.m_flow_pipe
+
     def calc_fluid_pipe_resistance(self) -> float:
         self.R_fp = self.bhr_borehole.calc_fluid_pipe_resist(self.m_flow_borehole, self.soil.ugt)
         return self.R_fp

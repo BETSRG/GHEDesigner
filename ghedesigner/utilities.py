@@ -272,12 +272,12 @@ def combine_sts_lts(log_time_lts: list, g_lts: list, log_time_sts: list, g_sts: 
 
 
 def write_json(write_path: Path, input_dict: dict, indent: int = 2) -> None:
-    with write_path.open("w") as f:
+    with write_path.open("w", encoding="utf-8") as f:
         f.write(dumps(input_dict, sort_keys=True, indent=indent, separators=(",", ": ")))
 
 
 def write_flat_dict_to_csv(write_path: Path, input_dict: dict) -> None:
-    with open(write_path, "w") as f:
+    with open(write_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(input_dict.keys())
 

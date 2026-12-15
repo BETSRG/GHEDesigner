@@ -1,4 +1,5 @@
 import csv
+import re
 from json import dumps, loads
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from pandas.testing import assert_frame_equal
 
 from ghedesigner.constants import HOURS_IN_YEAR
 from ghedesigner.district_system import GHEHPSystem
+from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.heat_pump_fixed_cop import HeatPumpFixedCOP
 from ghedesigner.main import run, run_manager_from_cli
 from ghedesigner.utilities import eskilson_log_times, get_building_loads, load_input_file
@@ -98,6 +100,24 @@ def test_cli_reports_unreadable_json(tmp_path: Path, contents: bytes) -> None:
         if contents.startswith(b"{"):
             assert "line 2 column" in result.output
     assert not (tmp_path / "out").exists()
+
+
+def test_summary_thermal_units(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(SingleUTube, "h_f", 123.0, raising=False)
+    demo = Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json"
+    data = load_input_file(demo)
+    _first_ghe(data)["pipe"]["thermal_conductivity_w_per_m_k"] = 1
+    source = tmp_path / "integer_conductivity.json"
+    source.write_text(dumps(data))
+    assert run(source, tmp_path) == 0
+    system = loads((tmp_path / "SimulationSummary.json").read_text())["ghe_system"]
+    assert system["pipe_thermal_conductivity"] == {"value": 1, "units": "W/m-K"}
+    assert system["effective_borehole_resistance"]["units"] == "m-K/W"
+    assert system["fluid_convection_coefficient"] == {"value": 123.0, "units": "W/m2-K"}
+    summary = (tmp_path / "SimulationSummary.txt").read_text()
+    assert "Effective Borehole Resistance, m-K/W" in summary
+    assert "Fluid Convection Coefficient, W/m2-K" in summary
+    assert re.search(r"Pipe Thermal Conductivity, W/m-K:\s+1\.000", summary)
 
 
 def test_pre_designed_ghe_does_not_require_loads(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -194,6 +214,34 @@ def test_fixed_field_ignores_spacing_on_single_borehole_axis(tmp_path: Path) -> 
     source = tmp_path / "single-row.json"
     source.write_text(dumps(data))
     assert run(source, tmp_path) == 0
+
+
+def _size_small_double_u_tube_field(output_directory: Path, arrangement: str = "double_u_tube_parallel") -> None:
+    data = loads((Path(__file__).parents[2] / "demos" / "find_design_near_square_double_u_tube.json").read_text())
+    field = data["ground_heat_exchangers"]["ghe1"]
+    field["pipe"]["arrangement"] = arrangement
+    # Small loads size quickly.
+    field["loads"]["heat_transfer_rate_values_w"] = [
+        0.01 * value for value in field["loads"]["heat_transfer_rate_values_w"]
+    ]
+    output_directory.mkdir(parents=True, exist_ok=True)
+    input_path = output_directory / "double_u.json"
+    input_path.write_text(dumps(data))
+    assert run(input_path, output_directory) == 0
+
+
+@pytest.mark.parametrize(
+    ("arrangement", "u_tube_share"), [("double_u_tube_parallel", 0.5), ("double_u_tube_series", 1)]
+)
+def test_summaries_report_the_reynolds_number_in_each_u_tube(tmp_path: Path, arrangement: str, u_tube_share: float):
+    _size_small_double_u_tube_field(tmp_path, arrangement)
+    system = loads((tmp_path / "SimulationSummary.json").read_text())["ghe_system"]
+    mass_flow = u_tube_share * system["fluid_mass_flow_rate_per_borehole"]["value"]
+    diameter = system["pipe_geometry"]["pipe_inner_diameter"]["value"]
+    expected = 4 * mass_flow / (np.pi * diameter * system["fluid_viscosity"]["value"])
+
+    assert system["reynolds_number"] == pytest.approx(expected)
+    assert re.search(rf"Reynold's Number:\s+{round(expected)}\n", (tmp_path / "SimulationSummary.txt").read_text())
 
 
 def test_fixed_field_with_one_building_exports_same_g_function(tmp_path: Path) -> None:
