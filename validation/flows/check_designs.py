@@ -10,7 +10,16 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
-from check import CSV_ROUNDING, DEMOS, ONE_FIELD, THREE_FIELDS, check_solution, four_hour_cycle, record_flows
+from check import (
+    CSV_ROUNDING,
+    DEMOS,
+    ONE_FIELD,
+    THREE_FIELDS,
+    check_solution,
+    four_hour_cycle,
+    record_flows,
+    single_u_pressure_loss,
+)
 
 from ghedesigner.constants import DLA_BINS_PER_LEVEL, HOURS_IN_YEAR, SEC_IN_HR
 from ghedesigner.district_parametric_study import SystemParametricStudySupervisor
@@ -26,7 +35,7 @@ def check_input(data):
 
 
 def run_and_measure(system, data, simulate, directory):
-    with redirect_stdout(io.StringIO()), record_flows(system) as (flows, pumps):
+    with redirect_stdout(io.StringIO()), record_flows(system) as flows:
         simulate(system)
     series = directory / "simulation.csv"
     if system.nbh_selections:
@@ -34,7 +43,7 @@ def run_and_measure(system, data, simulate, directory):
     else:
         system.create_output(series)
     report = pd.read_csv(series)
-    metrics = check_solution(directory.name, system, data, flows, pumps, report)
+    metrics = check_solution(directory.name, system, data, flows, report)
     steps, mass, heat, kwh, difference = metrics
     print(
         f"{directory.name}: {steps} steps, {mass:.3g} kg/s, {heat:.3g} W, {kwh:.3f} kWh, {difference:.3g} Wh",
@@ -143,6 +152,29 @@ def design_metrics(system, data, directory):
     return count, drilled / count, drilled, excess
 
 
+def replay_selected(system, path, data, directory):
+    fresh = GHEHPSystem(path, data)
+    for candidate, field in zip(system.ground_heat_exchangers, fresh.ground_heat_exchangers, strict=True):
+        if field.ghe_manager.is_sizable:
+            field.update_ghe_design_coordinate(candidate.borefield_coordinates)
+            field.update_ghe_design_height(candidate.height)
+            field.update_ghe_parameters()
+    return run_and_measure(fresh, data, GHEHPSystem.solve_system, directory)[0]
+
+
+def compare_pump_energy(system, path, data, hybrid, directory):
+    hourly_input = {**data, "simulation_control": {**data["simulation_control"], "load_method": "hourly"}}
+    hourly = replay_selected(system, path, hourly_input, directory)
+    for label, report, dt in [("hybrid", hybrid, np.diff(system.time_array)), ("hourly", hourly, np.ones(len(hourly)))]:
+        kwh = [
+            dt @ report[f"Network: {quantity} Pump Power [W]"] / 1000
+            for quantity in ("Total Building", "Total GHE", "Distribution", "Total Network")
+        ]
+        print(
+            f"  {label} building, field, distribution, total pump energy (kWh): " + ", ".join(f"{v:.3f}" for v in kwh)
+        )
+
+
 def check_sizing(root, *, mixed):
     method = "RowWise" if mixed else "BUPCRS"
     path = DEMOS / f"Network_Sizing_3GHE_6HP_{method}.json"
@@ -166,15 +198,11 @@ def check_sizing(root, *, mixed):
     count, height, drilled, excess = design_metrics(system, data, directory)
     np.testing.assert_array_less(excess, 0.0)
     # Rebuild the chosen geometry on a fresh system, retaining the original hybrid time grid.
-    fresh = GHEHPSystem(path, data)
-    for candidate, field in zip(system.ground_heat_exchangers, fresh.ground_heat_exchangers, strict=True):
-        if field.ghe_manager.is_sizable:
-            field.update_ghe_design_coordinate(candidate.borefield_coordinates)
-            field.update_ghe_design_height(candidate.height)
-            field.update_ghe_parameters()
-    replay, _, _ = run_and_measure(fresh, data, GHEHPSystem.solve_system, root / f"{method}_replay")
+    replay = replay_selected(system, path, data, root / f"{method}_replay")
     pd.testing.assert_frame_equal(report, replay, check_exact=False, atol=2 * CSV_ROUNDING, rtol=0)
     print(f"  fresh replay agrees, {count} holes, {height:.3f} m average, {drilled:.3f} m total, {excess:.6f} C excess")
+    if mixed:
+        compare_pump_energy(system, path, data, report, root / f"{method}_hourly")
 
 
 def check_study(root, name):
@@ -252,6 +280,54 @@ def check_study(root, name):
         f"{drilled:.3f} m total, {excess:.6f} C excess, {mwh:.6f} MWh",
         flush=True,
     )
+    study.prepare_design_dict(study.iterator[winner])
+    compare_pump_energy(
+        study.minimum_td_system,
+        path,
+        study.system_dict,
+        pd.read_csv(case / "simulation.csv"),
+        directory / "winner_hourly",
+    )
+
+
+def check_diameter_sensitivity():
+    """Hold flow, fluid, height and header resistance fixed while changing the U-tube diameter."""
+    path = DEMOS / "Network_Sizing_Study_3GHE_6HP_BUPCRS_Enumerated.json"
+    data = load_input_file(path)
+    spec = data["ground_heat_exchangers"]["ghe_1"]
+    pump = spec["circulation_pump"]
+    reference_head = pump["reference_pressure_drop_pa"]
+    inner, outer = data["parametric_study"]["pipe_inner_outer_diameters_m"]
+    header_loss = None
+    for diameter, outer_diameter in zip(inner["values"], outer["values"], strict=True):
+        spec["pipe"].update(inner_diameter_m=diameter, outer_diameter_m=outer_diameter)
+        system = GHEHPSystem(path, data)
+        ghe = system.component_by_id["ghe_1"]
+        ghe.update_ghe_design_coordinate([(0, 0)])
+        ghe.update_ghe_design_height(100.0)
+        ghe.update_ghe_parameters()
+        flow = ghe.mass_flow_ghe_design
+        ghe.t_mean[:] = data["fluid"]["property_evaluation_temperature_c"]
+        ghe.m_ghe_array[:] = flow
+        bore_loss = single_u_pressure_loss(flow, diameter, ghe.height, system.fluid.rho, system.fluid.mu)
+        ghe.calc_pump_power()
+        ghe.calc_pressure_loss()
+        np.testing.assert_allclose(ghe.pressure_loss, bore_loss, rtol=1e-12)
+        if header_loss is None:
+            header_loss = reference_head - bore_loss
+        fixed_power = ghe.P_ghe_cp[0]
+        adjusted = header_loss + bore_loss
+        ghe.pump_reference_pressure_drop = adjusted
+        ghe.calc_pump_power()
+        volume_flow = spec["design_volumetric_flow_rate_per_borehole_l_per_s"] / 1000
+        np.testing.assert_allclose(
+            [fixed_power, ghe.P_ghe_cp[0]],
+            volume_flow * np.array([reference_head, adjusted]) / pump["wire_to_water_efficiency_fraction"],
+        )
+        print(
+            f"  {diameter:.3f} m ID: borehole {bore_loss:.1f} Pa, adjusted head {adjusted:.1f} Pa, "
+            f"pump {fixed_power:.3f} W at fixed head, {ghe.P_ghe_cp[0]:.3f} W at adjusted head"
+        )
 
 
 if __name__ == "__main__":
@@ -263,3 +339,4 @@ if __name__ == "__main__":
         check_sizing(folder, mixed=False)
         check_study(folder, "Enumerated")
         check_study(folder, "Combinatorial")
+        check_diameter_sensitivity()

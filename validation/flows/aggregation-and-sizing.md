@@ -1,6 +1,6 @@
 # Load aggregation, district sizing and parametric studies
 
-Run from the repository root. The measurements below use solver commit `5f2bb8fc`. The script generates its reports in a temporary directory and compares them before deleting them.
+Run from the repository root. The measurements below use solver commit `8ed5f6e4`. The script generates its reports in a temporary directory and compares them before deleting them.
 
 ```sh
 uv run python validation/flows/check_designs.py
@@ -43,6 +43,30 @@ The two shipped BUPCRS studies vary grout conductivity, paired pipe diameters an
 | Combinatorial |             8 |                         8 |       142 |   12,383.398 |                0.017403 |        494.187054 |
 
 Both studies selected the original station order, grout conductivity of 2.8 W/(m·K) and pipe inner/outer diameters of 0.04/0.05 m. Across the ten simulations, the largest node mass imbalance was 7.11e-15 kg/s and the largest branch heat imbalance was 3.01e-9 W. Integrating the rounded time-series CSV differed from the solver's full-precision electricity by at most 14.2 Wh. All summary rows agreed at the study CSV's two-decimal precision, and both exported winners matched their candidate reports.
+
+## 4. Compare hybrid and hourly pumping electricity
+
+Each hourly replay uses the coordinates, heights, pump settings and hourly source loads of the selected hybrid design. The table integrates the building, field and distribution pump columns over their actual time intervals. These are pump-only figures. The electricity totals in the sizing tables also include compressors.
+
+| Selected design                        | Time grid               | Building pumps (kWh) | Field pumps (kWh) | Distribution pump (kWh) | Total pumping (kWh) |
+| -------------------------------------- | ----------------------- | -------------------: | ----------------: | ----------------------: | ------------------: |
+| Mixed row-wise, 162 boreholes          | Hybrid, 149 intervals   |            4,604.164 |        23,658.718 |                  18.952 |          28,281.834 |
+| Same geometry                          | Hourly, 8,760 intervals |            4,725.395 |        21,907.477 |                  34.962 |          26,667.834 |
+| Both parametric winners, 142 boreholes | Hybrid, 151 intervals   |            4,609.962 |        19,881.002 |                  19.087 |          24,510.051 |
+| Same geometry                          | Hourly, 8,760 intervals |            4,728.971 |        19,126.215 |                  35.022 |          23,890.208 |
+
+Hybrid pumping electricity exceeded the hourly result by **1,614.000 kWh (6.05%)** for the row-wise design and **619.843 kWh (2.59%)** for the study winner. In both cases field pumps account for the increase, while building and distribution pumps consume less on the hybrid grid. Preserving delivered heating and cooling energy over an interval does not preserve pump energy. These local field pumps apply a minimum circulation rate, and above that minimum their electrical power varies with the cube of flow. Use an hourly replay of the selected geometry when comparing annual pumping costs. The 20-year BUPCRS check above used the original hybrid grid for both sizing and replay.
+
+## 5. Isolate the effect of U-tube diameter
+
+The two shipped parametric studies hold the borefield and header reference head at 50 kPa as they vary diameter. A separate calculation isolates the hydraulic effect using one 100 m borehole, 20 °C fluid, 0.3375 L/s, 50% pump efficiency and a pressure-drop multiplier of 1. The 30 mm case sets the header allowance to 28.334 kPa, the difference between the specified 50 kPa and the calculated borehole loss. The 40 mm case retains that same allowance and replaces the borehole contribution.
+
+| U-tube inside diameter | Borehole loss (kPa) | Pump power at fixed 50 kPa (W) | Borehole plus header loss (kPa) | Pump power at adjusted head (W) |
+| ---------------------- | ------------------: | -----------------------------: | ------------------------------: | ------------------------------: |
+| 30 mm                  |              21.666 |                         33.750 |                          50.000 |                          33.750 |
+| 40 mm                  |               5.560 |                         33.750 |                          33.895 |                          22.879 |
+
+At this design point, increasing the diameter reduces pump demand by 10.871 W when the reference head reflects the new borehole loss. The header allowance is inferred for this sensitivity calculation. Annual pumping estimates for a proposed design require its own borefield and header reference head.
 
 ## Issues corrected
 
