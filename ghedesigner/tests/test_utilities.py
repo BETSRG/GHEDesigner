@@ -42,10 +42,13 @@ def test_root_at_borehole_length_limit(root):
     assert solve_root(100, lambda length: length - root, lower=60, upper=135) == root
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes require POSIX")
 def test_rejects_named_pipes_as_csv_sources_and_outputs(tmp_path: Path, monkeypatch) -> None:
     fifo = tmp_path / "hourly.csv"
-    os.mkfifo(fifo)
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(fifo)
+    else:
+        pytest.skip("requires os.mkfifo")
+
     with pytest.raises(OutputPathError, match="regular file"):
         check_output_paths(tmp_path / "input.json", [fifo])
     # Opening the pipe would block until a writer connects.
