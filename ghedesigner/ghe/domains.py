@@ -1,4 +1,4 @@
-from math import ceil, floor, inf, sqrt
+from math import ceil, floor, inf, isfinite, sqrt
 from typing import cast
 
 from ghedesigner.ghe.coordinates import (
@@ -89,11 +89,11 @@ def square_and_near_square(lower: int, upper: int, b: float):
     # ]
 
     for i in range(lower, upper + 1):
-        for j in range(2):
-            coordinates = rectangle(i, i + j, b, b)
+        for j in range(i, min(i + 1, upper) + 1):
+            coordinates = rectangle(i, j, b, b)
 
             coordinates_domain.append(coordinates)
-            field_descriptors.append(f"{i}X{i + j}")
+            field_descriptors.append(f"{i}X{j}")
 
     return coordinates_domain, field_descriptors
 
@@ -103,7 +103,7 @@ def square_and_near_square_adjusted_nbh(lower: int, upper: int, b: float, desire
         raise ValueError("The lower and upper arguments must be positive integer values.")
     if upper < lower:
         raise ValueError("The lower argument should be less than or equal to the upper.")
-    if desired_nbh > upper * (upper + 1) or desired_nbh < lower * lower:
+    if desired_nbh > upper**2 or desired_nbh < lower * lower:
         raise ValueError("Desired NBH is not possible with the upper and lower bounds.")
     smaller_side_length = sqrt(desired_nbh)
     if smaller_side_length % 1.0 == 0:
@@ -146,6 +146,20 @@ def general_domain_nbh_adjustment(field_domain, field_sizes, min_nbh, max_nbh, d
         return general_field_nbh_adjustment(field_domain[x_r], desired_nbh, removal_options)
 
 
+def rectangular_borehole_counts(length: float, b_min: float, b_max: float, minimum_count: int = 2) -> tuple[int, int]:
+    """Return the borehole counts that can span one property axis within the spacing limits."""
+    upper = length / b_min + 1
+    if not isfinite(upper):
+        raise ValueError("The property length and minimum borehole spacing give an unrepresentable borehole count.")
+    first, last = max(minimum_count, ceil(length / b_max + 1)), floor(upper)
+    if first > last:
+        raise ValueError(
+            f"No rectangular layout can span {length:g} m with spacing from {b_min:g} to {b_max:g} m "
+            f"and at least {minimum_count} boreholes along that axis."
+        )
+    return first, last
+
+
 def rectangular(length_x: float, length_y: float, b_min: float, b_max: float, disp: bool = False):
     # Make this work for the transpose
     if length_x >= length_y:
@@ -159,12 +173,7 @@ def rectangular(length_x: float, length_y: float, b_min: float, b_max: float, di
 
     rectangle_domain = []
     field_descriptors = []
-    # find the maximum number of boreholes as a float
-    n_1_max = (length_1 / b_min) + 1
-    n_1_min = (length_1 / b_max) + 1
-
-    n_min = ceil(n_1_min)
-    n_max = floor(n_1_max)
+    n_min, n_max = rectangular_borehole_counts(length_1, b_min, b_max)
 
     n_2_old = 1
 
@@ -227,16 +236,11 @@ def bi_rectangular(length_x, length_y, b_min, b_max_x, b_max_y, transpose=False,
 
     bi_rectangle_domain = []
     field_descriptors = []
-    # find the maximum number of boreholes as a float
-    n_1_max = (length_1 / b_min) + 1
-    n_1_min = (length_1 / b_max_1) + 1
-
     # if it is the first case in the domain, we want to step up from one
     # borehole, to a line, to adding the rows
     _iter = 0
 
-    n_min = ceil(n_1_min)
-    n_max = floor(n_1_max)
+    n_min, n_max = rectangular_borehole_counts(length_1, b_min, b_max_1)
     n_2 = ceil((length_2 / b_max_2) + 1)
     b_2 = length_2 / (n_2 - 1)
     for n_1 in range(n_min, n_max + 1):
@@ -287,12 +291,7 @@ def bi_rectangle_nested(length_x, length_y, b_min, b_max_x, b_max_y, disp=False)
         b_max_2 = b_max_x
         transpose = True
 
-    # find the maximum number of boreholes as a float
-    n_2_max = (length_2 / b_min) + 1
-    n_2_min = (length_2 / b_max_2) + 1
-
-    n_min = ceil(n_2_min)
-    n_max = floor(n_2_max)
+    n_min, n_max = rectangular_borehole_counts(length_2, b_min, b_max_2)
 
     bi_rectangle_nested_domain = []
     field_descriptors = []
@@ -387,18 +386,9 @@ def bi_rectangle_zoned_nested(length_x, length_y, b_min, b_max_x, b_max_y):
         b_max_2 = b_max_x
         transpose = True
 
-    # find the maximum number of boreholes as a float
-    n_1_max = (length_1 / b_min) + 1
-    n_1_min = (length_1 / b_max_1) + 1
-
-    n_2_max = (length_2 / b_min) + 1
-    n_2_min = (length_2 / b_max_2) + 1
-
-    n_min_1 = ceil(n_1_min)
-    n_max_1 = floor(n_1_max)
-
-    n_min_2 = ceil(n_2_min)
-    n_max_2 = floor(n_2_max)
+    # A zoned rectangle needs an interior row and column in addition to its perimeter.
+    n_min_1, n_max_1 = rectangular_borehole_counts(length_1, b_min, b_max_1, 3)
+    n_min_2, n_max_2 = rectangular_borehole_counts(length_2, b_min, b_max_2, 3)
 
     bi_rectangle_zoned_nested_domain = []
     field_descriptors = []

@@ -114,7 +114,11 @@ class DesignNearSquare(DesignBase):
         )
 
     def get_bounds(self):
-        return min(self.borehole_lengths), max(self.borehole_lengths)
+        # A district search sizes the field between these counts, so it must not exceed maximum_borehole_count.
+        upper = max(self.borehole_lengths)
+        if self.max_boreholes is not None:
+            upper = min(upper, self.max_boreholes)
+        return min(self.borehole_lengths), upper
 
     def closest_nbh(self, desired_nbh):
         return square_and_near_square_adjusted_nbh(

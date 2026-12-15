@@ -73,6 +73,7 @@ class RowWiseModifiedBisectionSearch:
         self.disp = disp
         self.ghe: GHE | None = None
         self.calculated_temperatures: dict = {}
+        self.advanced_tracking = []
         if advanced_tracking:
             self.advanced_tracking = [["TargetSpacing", "Field Specifier", "nbh", "ExcessTemperature"]]
             self.checkedFields: list[NDArray[np.float64]] = []
@@ -235,7 +236,7 @@ class RowWiseModifiedBisectionSearch:
 
         # If the excess temperature is > 0 when utilizing the largest field and depth but < 0 when using the largest
         # depth and smallest field, then fields should be searched between the two target depths.
-        elif t_upper < 0.0 < t_lower:
+        elif t_upper <= 0.0 < t_lower:
             # This search currently works by doing a slightly modified bisection search where the "steps" are the set
             # by the "spacing_step" variable. The steps are used to check fields on either side of the field found by
             # doing a normal bisection search. These extra fields are meant to help prevent falling into local minima
@@ -243,6 +244,7 @@ class RowWiseModifiedBisectionSearch:
             i = 0
             spacing_high = spacing_start
             spacing_low = spacing_stop
+            selected_coordinates, selected_specifier = upper_field, upper_field_specifier
             low_e = t_upper
             high_e = t_lower
             spacing_m = (spacing_stop + spacing_start) * 0.5
@@ -297,16 +299,8 @@ class RowWiseModifiedBisectionSearch:
                 return selected_coordinates, selected_specifier
             else:
                 # Now Check fields that have a higher target spacing to double-check that none of them would work:
-                spacing_l = spacing_step + spacing_high
-                target_spacings = []
-                current_spacing = spacing_high
-
-                # TODO: this was an argument, but was never used.
-                exhaustive_fields_to_check = 10
-                spacing_change = (spacing_l - current_spacing) / exhaustive_fields_to_check
-                while current_spacing <= spacing_l:
-                    target_spacings.append(current_spacing)
-                    current_spacing += spacing_change
+                spacing_l = min(spacing_high + spacing_step, spacing_stop)
+                target_spacings = np.unique(np.linspace(spacing_high, spacing_l, 11))
                 best_field = None
                 best_drilling = inf
                 best_excess = None
@@ -349,16 +343,12 @@ class RowWiseModifiedBisectionSearch:
                     )
                     total_drilling = self.ghe.bhe.borehole.H * len(field)
 
-                    if best_field is None:
+                    if best_field is None or (t_e <= 0.0 and total_drilling < best_drilling):
                         best_field = field
                         best_drilling = total_drilling
                         best_excess = t_e
                         best_spacing = ts
-                    elif t_e <= 0.0 and total_drilling < best_drilling:
-                        best_drilling = total_drilling
-                        best_field = field
-                        best_excess = t_e
-                        best_spacing = ts
+                        selected_specifier = f_s
                 selected_coordinates = best_field
                 selected_temp_excess = best_excess
                 selected_spacing = best_spacing
@@ -366,7 +356,7 @@ class RowWiseModifiedBisectionSearch:
         # If the excess temperature is < 0 when utilizing the largest depth and the smallest field, it is most likely
         # in the user's best interest to return a field smaller than the smallest one. This is done by removing
         # boreholes from the field.
-        elif t_lower < 0.0 and t_upper < 0.0:
+        elif t_lower <= 0.0:
             original_coordinates = lower_field
 
             # Function For Sorting Boreholes Based on Proximity to a Point
@@ -419,6 +409,9 @@ class RowWiseModifiedBisectionSearch:
                 # continueLoop = True
                 # highT_e = T_lower
                 selected_specifier = lower_field_specifier
+                selected_coordinates = lower_field
+                selected_temp_excess = t_lower
+                selected_spacing = spacing_stop
                 i = 0
                 while i < self.max_iter:
                     nbh = (nbh_max + nbh_min) // 2

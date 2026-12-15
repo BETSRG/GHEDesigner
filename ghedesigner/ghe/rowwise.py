@@ -231,6 +231,17 @@ def gen_shape(prop_bound: list[list[float]], ng_zones=None) -> list[Shapes | lis
     return r_a
 
 
+def _rotation_angles(start, stop, step_degrees):
+    step = step_degrees * DEG_TO_RAD
+    angle = start
+    while angle < stop:
+        following = angle + step
+        if following <= angle:
+            raise ValueError("rotation_step_degrees is too small to advance the row rotation.")
+        yield angle
+        angle = following
+
+
 def field_optimization_wp_space_fr(
     p_space,
     space_start,
@@ -265,7 +276,6 @@ def field_optimization_wp_space_fr(
         raise ValueError("Invalid Rotation")
 
     space = space_start
-    rt = rotate_start
 
     y_s = sinter_spacing if sinter_spacing is not None else space
     x_s = space
@@ -274,7 +284,7 @@ def field_optimization_wp_space_fr(
     max_hole: DeferredDuplicateCheckList | None = None
     max_rt = None
 
-    while rt < rotate_stop:
+    for rt in _rotation_angles(rotate_start, rotate_stop, rotate_step):
         hole = two_space_gen_bhc(
             prop_bound,
             y_s,
@@ -292,8 +302,6 @@ def field_optimization_wp_space_fr(
             max_l = hole.size()
             max_rt = rt * RAD_TO_DEG
             max_hole = hole
-
-        rt += rotate_step * DEG_TO_RAD
 
     if max_hole is None:
         raise ValueError("No borehole configuration found within the specified parameters")
@@ -341,7 +349,6 @@ def field_optimization_fr(
     # Target Spacing iterates
 
     space = space_start
-    rt = rotate_start
 
     y_s = space
     x_s = y_s
@@ -350,7 +357,7 @@ def field_optimization_fr(
     max_hole = None
     max_rt = None
 
-    while rt < rotate_stop:
+    for rt in _rotation_angles(rotate_start, rotate_stop, rotate_step):
         hole = gen_borehole_config(
             prop_bound,
             y_s,
@@ -375,8 +382,6 @@ def field_optimization_fr(
             max_l = hole.size()
             max_rt = rt * RAD_TO_DEG
             max_hole = hole
-
-        rt += rotate_step * DEG_TO_RAD
 
     if max_hole is None:
         raise ValueError("No borehole configuration found within the specified parameters")

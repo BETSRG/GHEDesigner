@@ -288,6 +288,54 @@ class TestGHE(GHEBaseTest):
             label="double-u sized borehole height",
         )
 
+    def test_sized_results_describe_the_selected_height(self):
+        # Small loads need only the minimum height, a bound the root solver evaluates before the maximum.
+        loads = [0.002 * load for load in self.hourly_extraction_ground_loads]
+        for bh_type, pipe in (
+            (BHType.SINGLEUTUBE, self.pipe_s),
+            (BHType.DOUBLEUTUBESERIES, self.pipe_d),
+            (BHType.COAXIAL, self.pipe_c),
+        ):
+            with self.subTest(bh_type=bh_type):
+                borehole = Borehole(borehole_height=self.H, burial_depth=self.D, borehole_radius=self.dia / 2.0)
+                g_function = calc_g_func_for_multiple_lengths(
+                    self.B,
+                    self.H_values,
+                    self.dia / 2.0,
+                    self.bh_depth,
+                    self.m_flow_borehole,
+                    bh_type,
+                    self.log_time,
+                    self.coordinates,
+                    self.fluid,
+                    pipe,
+                    self.grout,
+                    self.soil,
+                )
+                ghe = GHE(
+                    self.v_flow_system,
+                    self.B,
+                    bh_type,
+                    self.fluid,
+                    borehole,
+                    pipe,
+                    self.grout,
+                    self.soil,
+                    g_function,
+                    1,
+                    self.num_months,
+                    loads,
+                )
+
+                ghe.size(TimestepType.HYBRID, self.max_height, self.min_height, self.max_eft, self.min_eft)
+
+                self.assertEqual(self.min_height, ghe.bhe.borehole.H)
+                # The IDF export reads the equivalent single U-tube's length.
+                self.assertEqual(self.min_height, ghe.bhe_eq.borehole.H)
+                reported = (list(ghe.hp_eft), list(ghe.dTb), ghe.bhe_eq.t_s)
+                ghe.simulate(method=TimestepType.HYBRID)
+                self.assertEqual(reported, (list(ghe.hp_eft), list(ghe.dTb), ghe.bhe_eq.t_s))
+
     def test_coaxial_tube(self):
         # Define a borehole
         borehole = Borehole(borehole_height=self.H, burial_depth=self.D, borehole_radius=self.dia / 2.0)

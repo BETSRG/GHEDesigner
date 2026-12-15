@@ -216,7 +216,9 @@ class DesignBiRectangleConstrained(DesignBase):
             )
 
     def get_bounds(self):
-        return self.min_nbh, self.max_nbh
+        # A district search sizes the field between these counts, so it must not exceed maximum_borehole_count.
+        upper = self.max_nbh if self.max_boreholes is None else min(self.max_nbh, self.max_boreholes)
+        return self.min_nbh, upper
 
     def closest_nbh(self, desired_nbh):
         if self.domain_2d:

@@ -2,7 +2,7 @@ from pygfunction.boreholes import Borehole
 
 from ghedesigner.enums import TimestepType
 from ghedesigner.ghe.pipe import Pipe
-from ghedesigner.ghe.search.bisection_1d import Bisection1D
+from ghedesigner.ghe.search.bisection_1d import Bisection1D, cap_nested_domain
 from ghedesigner.media import Fluid, Grout, Soil
 
 
@@ -36,6 +36,9 @@ class Bisection2D(Bisection1D):
             load_years = [2019]
         if disp:
             print("Note: This routine requires a nested bisection search.")
+        coordinates_domain_nested, field_descriptors = cap_nested_domain(
+            coordinates_domain_nested, field_descriptors, max_boreholes
+        )
         self.load_years = load_years
         # Get a coordinates domain for initialization
         coordinates_domain = coordinates_domain_nested[0]
@@ -70,31 +73,29 @@ class Bisection2D(Bisection1D):
         self.calculated_temperatures_nested = []
         # Tack on one borehole at the beginning to provide a high excess temperature
         outer_domain = [coordinates_domain_nested[0][0]]
-        for cdn in coordinates_domain_nested:
+        outer_descriptors = [field_descriptors[0][0]]
+        for cdn, fd in zip(coordinates_domain_nested, field_descriptors, strict=True):
             outer_domain.append(cdn[-1])
+            outer_descriptors.append(fd[-1])
 
         self.coordinates_domain = outer_domain
+        # Label the outer layouts, which the first nested domain's descriptors may be too few to cover.
+        self.fieldDescriptors = outer_descriptors
 
         outer_selection_key, _ = self.search()
 
         self.calculated_temperatures_nested.append(self.calculated_temperatures)
 
-        # We tacked on one borehole to the beginning, so we need to subtract 1
-        # on the index
-        inner_domain = coordinates_domain_nested[outer_selection_key - 1]
-        self.coordinates_domain = inner_domain
-        self.fieldDescriptors = field_descriptors[outer_selection_key - 1]
+        # Index zero represents the first layout of the first group.
+        group = max(0, outer_selection_key - 1)
+        self.coordinates_domain = coordinates_domain_nested[group]
+        self.fieldDescriptors = field_descriptors[group]
 
         # Reset calculated temperatures
         self.calculated_temperatures = {}
 
         self.selection_key, self.selected_coordinates = self.search()
-        if outer_selection_key == 0:
-            self.at_minimum_size = True
-        else:
-            self.at_minimum_size = False
-
-        if outer_selection_key == len(outer_domain) and self.at_maximum_size:
-            self.at_maximum_size = True
-        else:
-            self.at_maximum_size = False
+        self.at_minimum_size = group == 0 and self.selection_key == 0
+        self.at_maximum_size = (
+            group == len(coordinates_domain_nested) - 1 and self.selection_key == len(self.coordinates_domain) - 1
+        )

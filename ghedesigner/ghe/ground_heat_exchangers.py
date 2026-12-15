@@ -211,7 +211,11 @@ class GHE:
         self, method: TimestepType, max_height: float, min_height: float, design_max_eft: float, design_min_eft: float
     ) -> None:
         # Size the ground heat exchanger
+        simulated_height: float | None = None
+
         def local_objective(h: float):
+            nonlocal simulated_height
+            simulated_height = h
             self.bhe.borehole.H = h
             this_max_hp_eft, this_min_hp_eft = self.simulate(method=method)
             t_excess = self.cost(this_max_hp_eft, this_min_hp_eft, design_max_eft, design_min_eft)
@@ -231,6 +235,10 @@ class GHE:
         )
 
         self.bhe.borehole.H = returned_height
+        # The temperatures and equivalent borehole describe the last height simulated. The solver may return another,
+        # such as the minimum height when even that meets the limits.
+        if returned_height != simulated_height:
+            self.simulate(method=method)
 
     @staticmethod
     def calculate(_hour_index: int, inlet_temp: float, _flow_rate: float) -> float:

@@ -82,14 +82,13 @@ def sign(x: float) -> int:
     Determine the sign of a value, pronounced "sig-na"
     :param x: the input value
     :type x: float
-    :return: a 1 or a -1
+    :return: -1, 0, or 1
     """
-    return int(abs(x) / x)
+    return int(np.sign(x))
 
 
 def check_bracket(sign_x_l, sign_x_r) -> bool:
-    return sign_x_l < 0 < sign_x_r or sign_x_r < 0 < sign_x_l
-    # True if bracketed the root
+    return sign_x_l * sign_x_r <= 0
 
 
 def solve_root(
@@ -113,19 +112,13 @@ def solve_root(
     # bracketed
     minus = objective_function(lower)
     plus = objective_function(upper)
-    # get signs of upper and lower thermal conductivity bounds
-    kg_minus_sign = int(minus / abs(minus))
-    kg_plus_sign = int(plus / abs(plus))
-
-    # Solve the root if we can, if not, take the higher value
-    if kg_plus_sign != kg_minus_sign:
-        x = brentq(objective_function, lower, upper, xtol=abs_tol, rtol=rel_tol, maxiter=max_iter)
-    elif kg_plus_sign == -1 and kg_minus_sign == -1:
-        x = lower
-    elif kg_plus_sign == 1 and kg_minus_sign == 1:
-        x = upper
-
-    return x
+    if minus == 0:
+        return lower
+    if plus == 0:
+        return upper
+    if sign(minus) != sign(plus):
+        return brentq(objective_function, lower, upper, xtol=abs_tol, rtol=rel_tol, maxiter=max_iter)
+    return lower if minus < 0 else upper
 
 
 def write_idf_object(data: list) -> str:

@@ -13,6 +13,7 @@ from ghedesigner.utilities import (
     combine_sts_lts,
     get_loads,
     read_csv_column,
+    solve_root,
     validate_nonnegative_loads,
 )
 
@@ -31,6 +32,11 @@ def test_resolving_load_files_preserves_component_ids(tmp_path: Path, inplace: b
     assert resolved["buildings"]["file_path"]["heating_load_source"]["file_path"] == str(tmp_path / "loads.csv")
     assert resolved["ground_heat_exchangers"]["ghe"]["loads"]["file_path"] == str(tmp_path / "unused.csv")
     assert json.loads(source.read_text()) == (resolved if inplace else data)
+
+
+@pytest.mark.parametrize("root", [60, 135])
+def test_root_at_borehole_length_limit(root):
+    assert solve_root(100, lambda length: length - root, lower=60, upper=135) == root
 
 
 def test_csv_with_numeric_first_value(tmp_path: Path) -> None:

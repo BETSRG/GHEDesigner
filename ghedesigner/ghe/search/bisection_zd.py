@@ -3,7 +3,7 @@ from pygfunction.boreholes import Borehole
 
 from ghedesigner.enums import TimestepType
 from ghedesigner.ghe.pipe import Pipe
-from ghedesigner.ghe.search.bisection_1d import Bisection1D
+from ghedesigner.ghe.search.bisection_1d import Bisection1D, cap_nested_domain
 from ghedesigner.media import Fluid, Grout, Soil
 
 
@@ -37,6 +37,9 @@ class BisectionZD(Bisection1D):
             load_years = [2019]
         if disp:
             print("Note: This design routine currently requires several bisection searches.")
+        coordinates_domain_nested, field_descriptors = cap_nested_domain(
+            coordinates_domain_nested, field_descriptors, max_boreholes
+        )
 
         # Get a coordinates domain for initialization
         coordinates_domain = coordinates_domain_nested[0]
@@ -93,7 +96,7 @@ class BisectionZD(Bisection1D):
 
         i = self.selection_key_outer
 
-        # old_height = 99999
+        selections = {}
 
         while i < len(self.coordinates_domain_nested) and i < max_iter:
             self.coordinates_domain = self.coordinates_domain_nested[i]
@@ -102,6 +105,8 @@ class BisectionZD(Bisection1D):
             try:
                 selection_key, selected_coordinates = self.search()
             except ValueError:
+                if not selections:
+                    raise
                 break
             self.calculated_temperatures_nested[i] = self.calculated_temperatures
 
@@ -117,6 +122,7 @@ class BisectionZD(Bisection1D):
             nbh = len(selected_coordinates)
             total_drilling = nbh * self.ghe.bhe.borehole.H
             self.calculated_heights[i] = total_drilling
+            selections[i] = selection_key
 
             # if old_height < total_drilling:
             #     break
@@ -125,21 +131,9 @@ class BisectionZD(Bisection1D):
 
             i += 1
 
-        keys = list(self.calculated_heights.keys())
-        values = list(self.calculated_heights.values())
-
-        minimum_total_drilling = min(values)
-        idx = values.index(minimum_total_drilling)
-        selection_key_outer = keys[idx]
+        selection_key_outer = min(selections, key=self.calculated_heights.__getitem__)
         self.calculated_temperatures = self.calculated_temperatures_nested[selection_key_outer]
-
-        keys = list(self.calculated_temperatures.keys())
-        values = list(self.calculated_temperatures.values())
-
-        negative_excess_values = [v for v in values if v <= 0.0]
-        excess_of_interest = max(negative_excess_values) if len(negative_excess_values) > 0 else min(values)
-        idx = values.index(excess_of_interest)
-        selection_key = keys[idx]
+        selection_key = selections[selection_key_outer]
         selected_coordinates = self.coordinates_domain_nested[selection_key_outer][selection_key]
 
         self.initialize_ghe(
