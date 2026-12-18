@@ -6,6 +6,7 @@ import pandas as pd
 from ghedesigner.enums import BHType
 from ghedesigner.ghe.boreholes.core import Borehole
 from ghedesigner.ghe.boreholes.factory import get_bhe_object
+from ghedesigner.ghe.ground_heat_exchangers import GHE
 from ghedesigner.ghe.ground_loads import HybridLoad
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
@@ -183,12 +184,12 @@ class ProcessLoads:
         # Extract input values
         fluid_data = json_data["fluid"]
         network_data = json_data["network"]
-        reference_ghe_name = next(
+        self.reference_ghe_name = next(
             station["component_id"]
             for station in network_data["stations"]
             if station["component_id"] in json_data["ground_heat_exchangers"]
         )
-        ghe_data = json_data["ground_heat_exchangers"][reference_ghe_name]
+        ghe_data = json_data["ground_heat_exchangers"][self.reference_ghe_name]
         soil_data = json_data["soil"]
         grout_data = ghe_data["grout"]
         pipe_data = ghe_data["pipe"]
@@ -400,8 +401,13 @@ class ProcessLoads:
 
         step_df.to_csv(output_file, index=False)
 
-    def run_hybrid_pipeline(self):
-        self.prepare_bhe_for_hybrid()
+    def run_hybrid_pipeline(self, reference_field: GHE | None = None):
+        if reference_field is None:
+            self.prepare_bhe_for_hybrid()
+        else:
+            self.bhe = reference_field.bhe
+            self.mass_flow_borehole = self.bhe.m_flow_borehole
+            self.sts_response = reference_field.sts_response
         self.generate_hybrid_ground_loads()
         self.generate_common_timegrid()
         self.map_all_zones()

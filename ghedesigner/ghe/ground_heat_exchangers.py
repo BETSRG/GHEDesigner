@@ -7,6 +7,7 @@ from scipy.interpolate import interp1d
 from ghedesigner.constants import SEC_IN_HR, TWO_PI, VERSION
 from ghedesigner.enums import BHType, TimestepType
 from ghedesigner.ghe.boreholes.factory import get_bhe_object
+from ghedesigner.ghe.boreholes.radial_short_time_solver import STSResponse
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.gfunction import GFunction, calc_g_func_for_multiple_lengths
 from ghedesigner.ghe.ground_loads import HybridLoad
@@ -53,7 +54,7 @@ class GHE:
         self.end_month = end_month
         # Building cooling is negative, building heating is positive.
         self.hourly_extraction_ground_loads = hourly_extraction_ground_loads
-        self.update_sts_g_functions()
+        self._update_sts_response()
 
         if len(hourly_extraction_ground_loads) != 0:
             self.hybrid_load = HybridLoad(
@@ -71,8 +72,16 @@ class GHE:
             # list of change in borehole wall temperatures
             self.dTb: list[float] = []
 
-    def update_sts_g_functions(self) -> None:
-        self.sts_response = self.bhe.compute_sts_response()
+    def _update_sts_response(self) -> None:
+        self._sts_response = self.bhe.compute_sts_response()
+        self._sts_height = self.bhe.borehole.H
+
+    @property
+    def sts_response(self) -> STSResponse:
+        """Reuse the field's short-time response until the trial length changes."""
+        if self._sts_height != self.bhe.borehole.H:
+            self._update_sts_response()
+        return self._sts_response
 
     def as_dict(self) -> dict:
         output = {
@@ -86,6 +95,7 @@ class GHE:
         return output
 
     def grab_g_function(self, b_over_h):
+        response = self.sts_response
         # interpolate for the Long time step g-function
         g_function, rb_value, _, _ = self.gFunction.g_function_interpolation(b_over_h)
         # correct the long time step for borehole radius
@@ -94,15 +104,15 @@ class GHE:
         g = combine_sts_lts(
             self.gFunction.log_time,
             g_function_corrected,
-            self.sts_response.lntts.tolist(),
-            self.sts_response.g.tolist(),
+            response.lntts.tolist(),
+            response.g.tolist(),
         )
 
         g_bhw = combine_sts_lts(
             self.gFunction.log_time,
             g_function_corrected,
-            self.sts_response.lntts.tolist(),
-            self.sts_response.g_bhw.tolist(),
+            response.lntts.tolist(),
+            response.g_bhw.tolist(),
         )
 
         return g, g_bhw
@@ -173,7 +183,6 @@ class GHE:
         b = self.b_spacing
         b_over_h = b / self.bhe.borehole.H
 
-        self.update_sts_g_functions()
         # Combine the short and long-term g-functions. The long term g-function
         # is interpolated for specific B/H and rb/H values.
         g, g_bhw = self.grab_g_function(b_over_h)
