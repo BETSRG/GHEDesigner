@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import Any
 
-from ghedesigner.ghe.boreholes.base import GHEDesignerBoreholeBase
+from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
 from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.ground_heat_exchangers import GHE
 from ghedesigner.output.converters import hours_to_month, monthly_temperature_summary
@@ -120,7 +120,7 @@ class TextSerializer:
 
         # Reynolds & effective resistance
         if isinstance(ghe.bhe.pipe.r_out, float):
-            reynolds = GHEDesignerBoreholeBase.compute_reynolds(
+            reynolds = BoreholeHeatExchanger.compute_reynolds(
                 ghe.bhe.u_tube_mass_flow_rate(), ghe.bhe.pipe.r_in, ghe.bhe.fluid
             )
         else:

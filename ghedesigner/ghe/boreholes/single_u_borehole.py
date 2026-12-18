@@ -10,7 +10,7 @@ from scipy.interpolate import interp1d
 from scipy.linalg.lapack import dgtsv
 
 from ghedesigner.constants import SEC_IN_HR, TWO_PI
-from ghedesigner.ghe.boreholes.base import GHEDesignerBoreholeBase
+from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 
@@ -25,7 +25,7 @@ class CellProps(IntEnum):
     VOL = auto()
 
 
-class SingleUTube(GHEDesignerBoreholeBase):
+class SingleUTube(BoreholeHeatExchanger):
     def __init__(
         self,
         m_flow_borehole: float,
@@ -35,14 +35,8 @@ class SingleUTube(GHEDesignerBoreholeBase):
         grout: Grout,
         soil: Soil,
     ) -> None:
-        GHEDesignerBoreholeBase.__init__(self, m_flow_borehole, fluid, borehole, pipe, grout, soil)
+        super().__init__(m_flow_borehole, fluid, borehole, pipe, grout, soil)
         self.R_fp = 0.0
-        self.fluid = fluid
-        self.m_flow_borehole = m_flow_borehole
-        self.borehole = borehole
-        self.pipe = pipe
-        self.soil = soil
-        self.grout = grout
 
         # Ensure r_in and r_out are floats rather than list[float]
         if not isinstance(pipe.r_out, float) or not isinstance(pipe.r_in, float):

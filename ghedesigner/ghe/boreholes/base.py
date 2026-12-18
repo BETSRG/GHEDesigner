@@ -8,7 +8,7 @@ from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 
 
-class GHEDesignerBoreholeBase:
+class BoreholeHeatExchanger:
     def __init__(
         self,
         m_flow_borehole: float,

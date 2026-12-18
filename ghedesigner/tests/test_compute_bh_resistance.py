@@ -9,8 +9,8 @@ from bhr.single_u_borehole import SingleUBorehole as BHRSingleUBorehole
 from ghedesigner.enums import DoubleUTubeConnType
 from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.boreholes.core import Borehole
+from ghedesigner.ghe.boreholes.double_u_borehole import DoubleUTube
 from ghedesigner.ghe.boreholes.factory import get_bhe_object
-from ghedesigner.ghe.boreholes.multi_u_borehole import MultipleUTube
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
@@ -163,11 +163,11 @@ class TestBHResistance(GHEBaseTest):
         m_flow_borehole = v_flow_borehole / 1000.0 * fluid.rho  # mass flow rate (kg/s)
 
         # Series
-        double_u_tube_series = MultipleUTube(
+        double_u_tube_series = DoubleUTube(
             m_flow_borehole, fluid, borehole, pipe, grout, soil, DoubleUTubeConnType.SERIES
         )
         r_b_series = double_u_tube_series.calc_effective_borehole_resistance()
-        re = MultipleUTube.compute_reynolds(double_u_tube_series.m_flow_pipe, r_in, fluid)
+        re = DoubleUTube.compute_reynolds(double_u_tube_series.m_flow_pipe, r_in, fluid)
 
         # TODO: evaluate whether these tests are still needed
         # test values pinned to current performance because GLHEPro doesn't offer a series connection
@@ -179,11 +179,11 @@ class TestBHResistance(GHEBaseTest):
         )
 
         # Parallel
-        double_u_tube_parallel = MultipleUTube(
+        double_u_tube_parallel = DoubleUTube(
             m_flow_borehole, fluid, borehole, pipe, grout, soil, DoubleUTubeConnType.PARALLEL
         )
         r_b_parallel = double_u_tube_parallel.calc_effective_borehole_resistance()
-        re = MultipleUTube.compute_reynolds(double_u_tube_parallel.m_flow_pipe, r_in, fluid)
+        re = DoubleUTube.compute_reynolds(double_u_tube_parallel.m_flow_pipe, r_in, fluid)
 
         # test values from GLHEPro v5.1
         assert self.rel_error_within_tol(re, 5820.0, 0.01)
@@ -364,10 +364,10 @@ class TestBHResistance(GHEBaseTest):
             assert self.rel_error_within_tol(resist_bh, rb_glhepro_single[idx], 0.01)
 
             # Define a borehole
-            double_u_tube_parallel = MultipleUTube(m_flow_borehole, fluid, borehole, pipe_d, grout, soil)
+            double_u_tube_parallel = DoubleUTube(m_flow_borehole, fluid, borehole, pipe_d, grout, soil)
 
             # check Reynolds numbers
-            re = MultipleUTube.compute_reynolds(double_u_tube_parallel.m_flow_pipe, r_in, fluid)
+            re = DoubleUTube.compute_reynolds(double_u_tube_parallel.m_flow_pipe, r_in, fluid)
             borehole_values["Double U-tube"]["Re"].append(re)
             assert self.rel_error_within_tol(re, re_glhepro_double[idx], 0.01)
 

@@ -13,6 +13,7 @@ from pandas.testing import assert_frame_equal
 
 from ghedesigner.constants import HOURS_IN_YEAR
 from ghedesigner.district_system import GHEHPSystem
+from ghedesigner.ghe.boreholes.double_u_borehole import DoubleUTube
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.manager import GroundHeatExchanger
 from ghedesigner.heat_pump_fixed_cop import HeatPumpFixedCOP
@@ -1892,6 +1893,38 @@ def test_fixed_field_g_function_matches_simulation_pipe_model(tmp_path: Path, pi
     assert props["number_of_boreholes"] == ghe.nbh
     assert props["pipe_geometry"]["pipe_outer_diameter"]["value"] == pytest.approx(2 * ghe.bhe_eq.pipe.r_out)
     assert props["grout_thermal_conductivity"]["value"] == pytest.approx(ghe.bhe_eq.grout.k)
+
+
+@pytest.mark.parametrize(("connection", "flow_share"), [("series", 1.0), ("parallel", 0.5)])
+@pytest.mark.parametrize("grout_k", [1.0], ids=["standard"])
+def test_double_u_field_dictionary_reports_physical_and_equivalent_models(
+    connection: str, flow_share: float, grout_k: float
+) -> None:
+    data = loads((Path(__file__).parents[2] / "demos" / "pre_designed_manual.json").read_text())
+    field = data["ground_heat_exchangers"]["ghe1"]
+    field["pipe"]["arrangement"] = f"double_u_tube_{connection}"
+    field["fixed_borefield"]["active_borehole_length_m"] = 100.0
+    field["grout"]["thermal_conductivity_w_per_m_k"] = grout_k
+    manager = GroundHeatExchanger.init_from_dictionary(field, data["fluid"], data["soil"])
+    manager.ghe_setup(field)
+    manager.initialize_pre_designed_ghe()
+    ghe = manager.current_ghe
+    assert ghe is not None
+
+    report = ghe.as_dict()
+    physical = report["borehole_heat_exchanger"]
+    assert physical["type"] == str(DoubleUTube)
+    assert physical["flow_config"] == connection.upper()
+    assert physical["pipe"] == ghe.bhe.pipe.as_dict()
+    assert physical["grout"] == ghe.bhe.grout.as_dict()
+    assert physical["soil"] == ghe.bhe.soil.as_dict()
+    borehole_flow = field["design_volumetric_flow_rate_per_borehole_l_per_s"] / 1000 * ghe.bhe.fluid.rho
+    pipe_flow = flow_share * borehole_flow
+    assert physical["mass_flow_borehole"] == {"value": pytest.approx(borehole_flow), "units": "kg/s"}
+    assert physical["mass_flow_pipe"] == {"value": pytest.approx(pipe_flow), "units": "kg/s"}
+    reynolds = 4 * pipe_flow / (np.pi * field["pipe"]["inner_diameter_m"] * ghe.bhe.fluid.mu)
+    assert physical["reynolds"] == {"value": pytest.approx(reynolds), "units": ""}
+    assert report["equivalent_borehole_heat_exchanger"] == {"type": str(SingleUTube)}
 
 
 @pytest.mark.parametrize("demo_file_path", get_test_input_files(), ids=lambda f: "Demo: " + f.stem)

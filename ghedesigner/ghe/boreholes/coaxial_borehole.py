@@ -5,13 +5,14 @@ from bhr.coaxial_borehole import Coaxial as BHRCoaxial
 from pygfunction.boreholes import Borehole
 
 from ghedesigner.constants import PI
-from ghedesigner.ghe.boreholes.multi_u_borehole import GHEDesignerBoreholeWithMultiplePipes
+from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
+from ghedesigner.ghe.boreholes.equivalent_single_u_tube import EquivalentSingleUTube
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 
 
-class CoaxialPipe(GHEDesignerBoreholeWithMultiplePipes):
+class CoaxialPipe(BoreholeHeatExchanger):
     def __init__(
         self, m_flow_borehole: float, fluid: Fluid, borehole: Borehole, pipe: Pipe, grout: Grout, soil: Soil
     ) -> None:
@@ -34,6 +35,8 @@ class CoaxialPipe(GHEDesignerBoreholeWithMultiplePipes):
         self.roughness = self.pipe.roughness
 
         self.init_bhr_borehole()
+        fluid_area, pipe_area = self.concentric_tube_volumes()
+        self._equivalent = EquivalentSingleUTube.from_volumes(borehole.r_b, fluid_area, pipe_area)
 
     def _make_bhr_borehole(self) -> BHRBorehole:
         model = BHRBorehole()
@@ -80,20 +83,13 @@ class CoaxialPipe(GHEDesignerBoreholeWithMultiplePipes):
         return inner_pressure_loss + annulus_pressure_loss
 
     def to_single(self) -> SingleUTube:
-        # Find an equivalent single U-tube given a coaxial heat exchanger
-        vol_fluid, vol_pipe = self.concentric_tube_volumes()
-
         # The outward path runs from the annular fluid through the outer pipe wall.
-        outward_resistance = self.bhr_borehole.calc_fluid_pipe_resist(self.m_flow_borehole, self.soil.ugt)
-        resist_pipe = self.bhr_borehole.calc_pipe_cond_resist()
-        resist_conv = outward_resistance - resist_pipe
-        preliminary = self.equivalent_single_u_tube(vol_fluid, vol_pipe, resist_conv, resist_pipe, self.pipe.rho_cp)
-
-        # Vary grout thermal conductivity to match effective borehole thermal
-        # resistance
-        new_single_u_tube = self.match_effective_borehole_resistance(preliminary)
-
-        return new_single_u_tube
+        model = self.bhr_borehole
+        return self._equivalent.fit(
+            self,
+            fluid_pipe_resistance=model.calc_fluid_pipe_resist(self.m_flow_borehole, self.soil.ugt),
+            pipe_resistance=model.calc_pipe_cond_resist(),
+        )
 
     @staticmethod
     def compute_reynolds_concentric(m_flow_pipe: float, r_a_in: float, r_a_out: float, fluid: Fluid) -> float:
