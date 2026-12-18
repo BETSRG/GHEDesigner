@@ -19,7 +19,7 @@ def test_reinitializing_manager_preserves_previous_field():
     first = manager.initialize_pre_designed_ghe()
     original_sts = first.sts_response
     original_resistance = first.bhe.calc_effective_borehole_resistance()
-    original_curves = first.grab_g_function(first.b_spacing / 135.0)
+    original_curves = first.grab_g_function()
 
     manager.pre_designed_height = 60.0
     second = manager.initialize_pre_designed_ghe()
@@ -28,7 +28,7 @@ def test_reinitializing_manager_preserves_previous_field():
     assert first.bhe.soil is second.bhe.soil
     assert first.sts_response is original_sts
     assert first.bhe.calc_effective_borehole_resistance() == original_resistance
-    retained_curves = first.grab_g_function(first.b_spacing / first.bhe.borehole.H)
+    retained_curves = first.grab_g_function()
     for original, retained in zip(original_curves, retained_curves, strict=True):
         np.testing.assert_array_equal(retained.x, original.x)
         np.testing.assert_array_equal(retained.y, original.y)
@@ -53,6 +53,43 @@ def test_g_function_owns_coordinate_values(locations):
     locations[0][0] = 5.0
     assert isinstance(curves.bore_locations, type(locations))
     assert curves.bore_locations[0][0] == 0.0
+
+
+def test_combined_curves_use_current_length_for_both_responses():
+    data = loads((Path(__file__).parents[2] / "demos" / "pre_designed_manual.json").read_text())
+    field = data["ground_heat_exchangers"]["ghe1"]
+    field["pipe"]["arrangement"] = "double_u_tube_series"
+    field["fixed_borefield"]["active_borehole_length_m"] = 135.0
+    manager = GroundHeatExchanger.init_from_dictionary(field, data["fluid"], data["soil"])
+    manager.ghe_setup(field)
+    trial = manager.initialize_pre_designed_ghe()
+    trial.bhe.borehole.H = 60.0
+    with pytest.raises(ValueError, match=r"60 m.*135 m"):
+        trial.grab_g_function()
+
+    trial.compute_g_functions(60.0, 135.0)
+    manager.pre_designed_height = 60.0
+    fresh = manager.initialize_pre_designed_ghe()
+    for actual, expected in zip(trial.grab_g_function(), fresh.grab_g_function(), strict=True):
+        np.testing.assert_array_equal(actual.x, expected.x)
+        np.testing.assert_allclose(actual.y, expected.y)
+
+
+@pytest.fixture
+def single_height_curves():
+    return GFunction(5.0, 2.0, {135.0: 0.07}, {135.0: [1.0, 2.0]}, [-8.5, -7.8], [(0.0, 0.0)])
+
+
+@pytest.mark.parametrize("height", [60.0, 134.998, 135.002, 250.0])
+def test_single_height_curve_rejects_other_lengths(single_height_curves, height):
+    with pytest.raises(ValueError, match="two g-function curves"):
+        single_height_curves.g_function_interpolation(single_height_curves.B / height)
+
+
+@pytest.mark.parametrize("height", [134.9995, 135.0, 135.0005])
+def test_single_height_curve_accepts_roundoff_in_either_direction(single_height_curves, height):
+    values, radius, depth, _ = single_height_curves.g_function_interpolation(single_height_curves.B / height)
+    assert (values, radius, depth) == ([1.0, 2.0], 0.07, 2.0)
 
 
 class TestPreDesignedGHE(TestCase):

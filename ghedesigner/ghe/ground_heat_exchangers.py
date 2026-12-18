@@ -95,10 +95,11 @@ class GHE:
         }
         return output
 
-    def grab_g_function(self, b_over_h):
-        response = self.sts_response
-        # interpolate for the Long time step g-function
+    def grab_g_function(self) -> tuple[interp1d, interp1d]:
+        """Combine short- and long-time fluid and wall curves at the field's current length."""
+        b_over_h = self.b_spacing / self.bhe.borehole.H
         g_function, rb_value, _, _ = self.gFunction.g_function_interpolation(b_over_h)
+        response = self.sts_response
         # correct the long time step for borehole radius
         g_function_corrected = self.gFunction.borehole_radius_correction(g_function, rb_value, self.bhe.borehole.r_b)
         # combine the short and long time step g-function
@@ -181,12 +182,7 @@ class GHE:
         )
 
     def simulate(self, method: TimestepType) -> tuple[float, float]:
-        b = self.b_spacing
-        b_over_h = b / self.bhe.borehole.H
-
-        # Combine the short and long-term g-functions. The long term g-function
-        # is interpolated for specific B/H and rb/H values.
-        g, g_bhw = self.grab_g_function(b_over_h)
+        g, g_bhw = self.grab_g_function()
 
         if method == TimestepType.HYBRID:
             q_dot = self.hybrid_load.load[2:] * 1000.0  # convert to Watts

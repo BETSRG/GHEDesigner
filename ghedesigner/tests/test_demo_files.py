@@ -1885,7 +1885,7 @@ def test_fixed_field_g_function_matches_simulation_pipe_model(tmp_path: Path, pi
     manager.initialize_pre_designed_ghe()
     ghe = manager.current_ghe
     assert ghe is not None
-    fluid_g, wall_g = ghe.grab_g_function(ghe.b_spacing / ghe.bhe.borehole.H)
+    fluid_g, wall_g = ghe.grab_g_function()
     np.testing.assert_allclose(exported, np.column_stack((fluid_g.x, fluid_g.y, wall_g.y)), equal_nan=False)
     result = CliRunner().invoke(run_manager_from_cli, ["--convert", "IDF", str(tmp_path / "SimulationSummary.json")])
     assert result.exit_code == 0, result.output

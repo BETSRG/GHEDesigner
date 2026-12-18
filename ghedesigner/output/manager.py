@@ -55,7 +55,7 @@ def _get_hourly_loading_data(ghe: GHE, object_name: str) -> list[list[Any]]:
 
 
 def _get_g_function_data(ghe: GHE, object_name: str) -> list[list[Any]]:
-    gf_adj, gf_bhw = ghe.grab_g_function(ghe.b_spacing / ghe.bhe.borehole.H)
+    gf_adj, gf_bhw = ghe.grab_g_function()
     header = [
         csv_columns.output_column(object_name, "Log Time Ratio", "-"),
         csv_columns.output_column(object_name, "G-Function", "-"),

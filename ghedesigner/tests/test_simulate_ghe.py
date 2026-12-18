@@ -160,7 +160,7 @@ class TestGHE(GHEBaseTest):
         )
         ghe.simulate(TimestepType.HOURLY)
 
-        g, g_bhw = ghe.grab_g_function(self.B / self.H)
+        g, g_bhw = ghe.grab_g_function()
         t1 = log(SEC_IN_HR / ghe.sts_response.t_s)
         t2 = log(2 * SEC_IN_HR / ghe.sts_response.t_s)
         scale = pulse_watts / (self.H * TWO_PI * self.soil.k)
@@ -385,7 +385,7 @@ class TestGHE(GHEBaseTest):
 
         # The 110 mm coaxial pipe fits inside the drilled 140 mm borehole.
         # Reference fluid and wall responses from the radial model at that radius.
-        fluid_g, wall_g = ghe.grab_g_function(self.B / self.H)
+        fluid_g, wall_g = ghe.grab_g_function()
         ts = self.H**2 / (9 * self.soil.alpha)
         for hours, fluid, wall in ((120 / SEC_IN_HR, -1.511948, 0.000207), (66.6, 2.242630, 2.251905)):
             log_time = log(hours * SEC_IN_HR / ts)

@@ -926,7 +926,6 @@ class GHX(BaseSimComp):
         self.cp = self.ghe_manager.fluid.cp
         self.tg = self.ghe_manager.soil.ugt
 
-        self.b = None
         self.g = None
         self.ts = None
         self.nbh: int = 0
@@ -1123,13 +1122,11 @@ class GHX(BaseSimComp):
         if self.is_bypassed:
             return
         ghe_object = self.ghe_manager.current_ghe
-        self.b = ghe_object.b_spacing
         self.height = ghe_object.bhe.borehole.H
         self.nbh = ghe_object.nbh
 
-        b_over_h = self.b / self.height
         self.two_pi_k_recip = 1.0 / (TWO_PI * ghe_object.bhe.soil.k)
-        self.g, _ = ghe_object.grab_g_function(b_over_h)
+        self.g, _ = ghe_object.grab_g_function()
         self.ts = ghe_object.sts_response.t_s
         self.bh_effective_resist = ghe_object.bhe.calc_effective_borehole_resistance()
         self.dq = np.zeros(self.num_timesteps, dtype=float)

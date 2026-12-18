@@ -186,13 +186,14 @@ class GFunction:
                 kind = "quadratic"
             elif num_curves == 2:  # noqa: PLR2004
                 kind = "linear"
-            elif (h_eq - height_values[0]) / height_values[0] < tolerance or min(height_values) - h_eq < tolerance:
+            elif abs(h_eq - height_values[0]) < tolerance:
                 g_function = self.g_lts[height_values[0]]
                 rb = self.r_b_values[height_values[0]]
                 return g_function, rb, self.d, h_eq
             else:
                 raise ValueError(
-                    "The interpolation requires two g-function curves if the requested B/H is not already computed."
+                    f"Interpolation at {h_eq:g} m requires two g-function curves. "
+                    f"Only the curve at {height_values[0]:g} m is available."
                 )
 
         # Automatically adjust interpolation if necessary
