@@ -14,6 +14,7 @@ from pandas.testing import assert_frame_equal
 from ghedesigner.constants import HOURS_IN_YEAR
 from ghedesigner.district_system import GHEHPSystem
 from ghedesigner.ghe.boreholes.double_u_borehole import DoubleUTube
+from ghedesigner.ghe.boreholes.radial_short_time_solver import RadialShortTimeSolver
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.manager import GroundHeatExchanger
 from ghedesigner.heat_pump_fixed_cop import HeatPumpFixedCOP
@@ -1838,6 +1839,46 @@ def test_standalone_sizing_uses_each_building_mode_cop(
     assert run(input_path, tmp_path) == 0
     ground_loads = pd.read_csv(tmp_path / "Loadings.csv")["ghe1: Ground Heat Extraction Rate [W]"]
     np.testing.assert_allclose(ground_loads, expected * repeats)
+
+
+def test_standalone_sizing_skips_invalid_default_borehole_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = loads((Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json").read_text())
+    data["simulation_control"]["sizing_years"] = 1
+    data["fluid"].update(fluid_type="propylene_glycol", concentration_percent=40)
+    data["soil"]["undisturbed_ground_temperature_c"] = 5.0
+    field = _first_ghe(data)
+    field["pipe"]["thermal_conductivity_w_per_m_k"] = 1.0
+    field["grout"]["thermal_conductivity_w_per_m_k"] = 1.15
+    field["borehole"]["diameter_m"] = 0.11
+    field["borefield_layout_constraints"]["length_m"] = 10
+    field["loads"]["heat_transfer_rate_values_w"] = [10_000.0] * HOURS_IN_YEAR
+    # Film resistance exceeds Rb* at the manager's default 100 m, but the whole design range is valid.
+    field["design"].update(
+        minimum_active_borehole_length_m=150,
+        maximum_active_borehole_length_m=180,
+        minimum_entering_fluid_temperature_c=-5,
+    )
+    source = tmp_path / "deep_field.json"
+    source.write_text(dumps(data))
+
+    trial_lengths = []
+    solve = RadialShortTimeSolver.solve
+
+    def record_length(solver, bhe, *args, **kwargs):
+        trial_lengths.append(bhe.borehole.H)
+        return solve(solver, bhe, *args, **kwargs)
+
+    monkeypatch.setattr(RadialShortTimeSolver, "solve", record_length)
+    result = CliRunner().invoke(run_manager_from_cli, [str(source), str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert min(trial_lengths) == 150
+    assert max(trial_lengths) == 180
+    system = loads((tmp_path / "SimulationSummary.json").read_text())["ghe_system"]
+    assert system["number_of_boreholes"] == 4
+    assert system["active_borehole_length"]["value"] == pytest.approx(150)
 
 
 @pytest.mark.parametrize("height", [88.3328195568267, 88.32], ids=["touching", "overlapping"])

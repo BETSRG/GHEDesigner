@@ -1,3 +1,5 @@
+from copy import copy
+from functools import cached_property
 from math import ceil
 
 import numpy as np
@@ -64,18 +66,17 @@ class Bisection1D:
         field_type="N/A",
         load_years=None,
     ) -> None:
-        # Take the lowest part of the coordinates domain to be used for the
-        # initial setup
         if load_years is None:
             load_years = [2019]
         self.load_years = load_years
         self.searchTracker: list[list] = []
-        coordinates = coordinates_domain[0]
-        current_field = field_descriptors[0]
+        self.borehole = copy(borehole)
+        self.fluid = fluid
+        self.pipe = pipe
+        self.grout = grout
+        self.soil = soil
         self.field_type = field_type
-        # Flow rate tracking
         self.v_flow = v_flow
-        v_flow_system, m_flow_borehole = self.retrieve_flow(coordinates, fluid.rho)
         self.method = method
         self.min_height = min_height
         self.max_height = max_height
@@ -93,43 +94,6 @@ class Bisection1D:
         self.max_iter = max_iter
         self.disp = disp
 
-        b = borehole_spacing(borehole, coordinates)
-
-        # Calculate a g-function for uniform inlet fluid temperature with
-        # 8 unequal segments using the equivalent solver
-        g_function = calc_g_func_for_multiple_lengths(
-            b,
-            [borehole.H],
-            borehole.r_b,
-            borehole.D,
-            m_flow_borehole,
-            self.bhe_type,
-            self.log_time,
-            coordinates,
-            fluid,
-            pipe,
-            grout,
-            soil,
-        )
-
-        # Initialize the GHE object
-        self.ghe = GHE(
-            v_flow_system,
-            b,
-            pipe.type,
-            fluid,
-            borehole,
-            pipe,
-            grout,
-            soil,
-            g_function,
-            self.start_month,
-            self.end_month,
-            hourly_extraction_ground_loads,
-            field_specifier=current_field,
-            field_type=field_type,
-        )
-
         self.calculated_temperatures: dict[int, np.float64] = {}
         self.at_maximum_size = False
         self.at_minimum_size = False
@@ -143,16 +107,19 @@ class Bisection1D:
         m_flow_borehole = self.v_flow / 1000.0 * rho
         return v_flow_system, m_flow_borehole
 
+    @cached_property
+    def ghe(self) -> GHE:
+        """Provide the initial field on demand when a caller defers the search."""
+        height = min(self.max_height, max(self.min_height, self.borehole.H))
+        return self._build_ghe(self.coordinates_domain[0], height, self.fieldDescriptors[0])
+
     def initialize_ghe(self, coordinates, h, field_specifier="N/A"):
-        v_flow_system, m_flow_borehole = self.retrieve_flow(coordinates, self.ghe.bhe.fluid.rho)
+        self.ghe = self._build_ghe(coordinates, h, field_specifier)
 
-        self.ghe.bhe.borehole.H = h
-        borehole = self.ghe.bhe.borehole
-        fluid = self.ghe.bhe.fluid
-        pipe = self.ghe.bhe.pipe
-        grout = self.ghe.bhe.grout
-        soil = self.ghe.bhe.soil
-
+    def _build_ghe(self, coordinates, h, field_specifier) -> GHE:
+        v_flow_system, m_flow_borehole = self.retrieve_flow(coordinates, self.fluid.rho)
+        borehole = self.borehole
+        borehole.H = h
         b = borehole_spacing(borehole, coordinates)
 
         # Calculate a g-function for uniform inlet fluid temperature with
@@ -166,22 +133,22 @@ class Bisection1D:
             self.bhe_type,
             self.log_time,
             coordinates,
-            fluid,
-            pipe,
-            grout,
-            soil,
+            self.fluid,
+            self.pipe,
+            self.grout,
+            self.soil,
         )
 
         # Initialize the GHE object
-        self.ghe = GHE(
+        return GHE(
             v_flow_system,
             b,
             self.bhe_type,
-            fluid,
+            self.fluid,
             borehole,
-            pipe,
-            grout,
-            soil,
+            self.pipe,
+            self.grout,
+            self.soil,
             g_function,
             self.start_month,
             self.end_month,
