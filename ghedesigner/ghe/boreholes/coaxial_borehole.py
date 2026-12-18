@@ -1,13 +1,14 @@
+from math import sqrt
 from typing import cast
 
 from bhr.borehole import Borehole as BHRBorehole
 from bhr.coaxial_borehole import Coaxial as BHRCoaxial
-from bhr.pipe import Pipe as BHRPipe
 from pygfunction.boreholes import Borehole
 
 from ghedesigner.constants import PI
 from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
 from ghedesigner.ghe.boreholes.equivalent_single_u_tube import EquivalentSingleUTube
+from ghedesigner.ghe.boreholes.radial_short_time_solver import RadialShortTimeSolver
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
@@ -36,23 +37,16 @@ class CoaxialPipe(BoreholeHeatExchanger):
         self.roughness = self.pipe.roughness
 
         self.init_bhr_borehole()
-        fluid_area, pipe_area = self.concentric_tube_volumes()
-        self._equivalent = EquivalentSingleUTube.from_volumes(borehole.r_b, fluid_area, pipe_area)
-        r_in, r_out = self._equivalent.r_in, self._equivalent.r_out
-        self._init_single_u_grid(r_in, r_out, borehole_radius=self._equivalent.borehole_radius)
-        # The two equivalent legs set the film diameter. Convection per metre is
-        # independent of length and pipe conductivity, so no conductivity fit is needed.
-        self._sts_leg = BHRPipe(
-            pipe_outer_diameter=2 * r_out,
-            pipe_dimension_ratio=2 * r_out / (r_out - r_in),
-            pipe_length=borehole.H,
-            pipe_conductivity=self.pipe.k[1],
-            fluid=fluid.scp_fluid,
-        )
+        fluid_area, _ = self.concentric_tube_volumes()
+        # Use the radial model's equivalent pipe-wall thickness while keeping the
+        # grout annulus between the physical outer pipe and the drilled wall.
+        wall_thickness = (self.r_out_out - sqrt(fluid_area / PI)) / sqrt(2)
+        self._sts_solver = RadialShortTimeSolver(self, self.r_out_out, wall_thickness, fluid_area)
 
     def _film_resistance(self) -> float:
-        # Each equivalent leg carries full borehole flow. Their two films transfer heat in parallel.
-        return self._sts_leg.calc_conv_resist(self.m_flow_borehole, self.soil.ugt) / 2
+        # Only the annular fluid film on the outer pipe transfers heat to the grout.
+        model = self.bhr_borehole
+        return model.calc_fluid_pipe_resist(self.m_flow_borehole, self.soil.ugt) - model.calc_pipe_cond_resist()
 
     def _make_bhr_borehole(self) -> BHRBorehole:
         model = BHRBorehole()
@@ -101,7 +95,8 @@ class CoaxialPipe(BoreholeHeatExchanger):
     def to_single(self) -> SingleUTube:
         # The outward path runs from the annular fluid through the outer pipe wall.
         model = self.bhr_borehole
-        return self._equivalent.fit(
+        equivalent = EquivalentSingleUTube.from_volumes(self.borehole.r_b, *self.concentric_tube_volumes())
+        return equivalent.fit(
             self,
             fluid_pipe_resistance=model.calc_fluid_pipe_resist(self.m_flow_borehole, self.soil.ugt),
             pipe_resistance=model.calc_pipe_cond_resist(),

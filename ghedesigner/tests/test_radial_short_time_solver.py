@@ -5,6 +5,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.boreholes.core import Borehole
 from ghedesigner.ghe.boreholes.factory import get_bhe_object
 from ghedesigner.ghe.boreholes.radial_short_time_solver import CellProps
@@ -45,6 +46,23 @@ def test_double_u_sts_matches_fitted_response_without_fitting(pipe_init, radius,
 
 
 class TestRadialShortTimeSolver(unittest.TestCase):
+    def test_coaxial_pipe_at_drilled_wall(self):
+        # When the outer pipe touches the wall, the soil starts at the pipe surface.
+        pipe = Pipe.init_coaxial((0.4, 0.4), 1542000, 0.0442, 0.05, 0.0974, 0.11, 1e-6)
+        fluid = Fluid("Water")
+        bh = CoaxialPipe(
+            0.0005 * fluid.rho,
+            fluid,
+            Borehole(burial_depth=2, borehole_radius=0.055, borehole_height=100),
+            pipe,
+            Grout(1, 3901000),
+            Soil(2, 2343493, 18.3),
+        )
+        response = bh.compute_sts_response()
+        self.assertEqual(bh._sts_solver.num_grout_cells, 0)
+        self.assertAlmostEqual(response.g[-1], 2.496359, delta=1e-5)
+        self.assertAlmostEqual(response.g_bhw[-1], 2.501236, delta=1e-5)
+
     def test_compute_sts_response(self):
         fluid = Fluid(fluid_name="WATER", percent=0)
         borehole = Borehole(burial_depth=2.0, borehole_radius=0.075)

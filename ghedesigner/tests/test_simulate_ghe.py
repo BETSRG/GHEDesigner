@@ -383,20 +383,29 @@ class TestGHE(GHEBaseTest):
 
         max_hp_eft, min_hp_eft = ghe.simulate(method=TimestepType.HYBRID)
 
+        # The 110 mm coaxial pipe fits inside the drilled 140 mm borehole.
+        # Reference fluid and wall responses from the radial model at that radius.
+        fluid_g, wall_g = ghe.grab_g_function(self.B / self.H)
+        ts = self.H**2 / (9 * self.soil.alpha)
+        for hours, fluid, wall in ((120 / SEC_IN_HR, -1.511948, 0.000207), (66.6, 2.242630, 2.251905)):
+            log_time = log(hours * SEC_IN_HR / ts)
+            self.assertAlmostEqual(float(fluid_g(log_time)), fluid, delta=1e-5)
+            self.assertAlmostEqual(float(wall_g(log_time)), wall, delta=1e-5)
+
         self.assert_value_matches_any(
             max_hp_eft,
-            [37.1853, 37.458834751053544],
+            [37.711339],
             delta=0.1,
             label="coaxial max HP EFT",
         )
-        self.assertAlmostEqual(17.37, min_hp_eft, delta=0.1)
+        self.assertAlmostEqual(17.15, min_hp_eft, delta=0.1)
 
         ghe.size(TimestepType.HYBRID, self.max_height, self.min_height, self.max_eft, self.min_eft)
 
         self.assertEqual(156, ghe.nbh)
         self.assert_value_matches_any(
             ghe.bhe.borehole.H,
-            [116.745009],
+            [120.843011],
             delta=0.1,
             label="coaxial sized borehole height",
         )

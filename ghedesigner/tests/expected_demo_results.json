@@ -46,7 +46,7 @@
     "number_of_boreholes": 68
   },
   "find_design_near_square_coaxial": {
-    "active_borehole_length": 124.81334,
+    "active_borehole_length": 129.534731,
     "number_of_boreholes": 144
   },
   "find_design_near_square_double_u_tube": {
@@ -58,8 +58,8 @@
     "number_of_boreholes": 156
   },
   "find_design_rectangle_coaxial": {
-    "active_borehole_length": 96.217974,
-    "number_of_boreholes": 99
+    "active_borehole_length": 90.344037,
+    "number_of_boreholes": 110
   },
   "find_design_rectangle_double_u_tube": {
     "active_borehole_length": 132.057253,
