@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum, auto
-from math import exp, isclose, log, pi
+from math import exp, inf, isclose, log, pi
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -13,6 +13,11 @@ from ghedesigner.constants import SEC_IN_HR, TWO_PI
 
 if TYPE_CHECKING:
     from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
+
+
+# A nearly zero resistance makes the pipe and grout conductances large enough
+# to lose the transient term in the radial equations. This is a numerical limit in m·K/W.
+_MIN_PIPE_GROUT_RESISTANCE = 1e-8
 
 
 @dataclass(frozen=True, eq=False)
@@ -173,8 +178,23 @@ class RadialShortTimeSolver:
         resist_f_effective: float,
         final_time: float | None = None,
     ) -> STSResponse:
+        if not (
+            0 < resist_f_effective < resist_bh_effective < inf
+            and resist_bh_effective - resist_f_effective > _MIN_PIPE_GROUT_RESISTANCE
+        ):
+            raise ValueError(
+                f"Cannot compute STS for {bhe.pipe.type.name} at {bhe.borehole.H:g} m. "
+                "Resistances must be finite and satisfy 0 < Rfilm < Rb* "
+                f"with Rb* - Rfilm > {_MIN_PIPE_GROUT_RESISTANCE:g} m·K/W. "
+                f"Got Rfilm={resist_f_effective} m·K/W and Rb*={resist_bh_effective} m·K/W."
+            )
+
         two_pi_k = TWO_PI * bhe.soil.k
         t_s = bhe.borehole.H**2 / (9 * bhe.soil.alpha)
+        if final_time is None:
+            final_time = max(t_s * exp(-8.6), 49.0 * SEC_IN_HR)
+        if not 0 < final_time < inf:
+            raise ValueError(f"STS final_time must be finite and positive in seconds, got {final_time}.")
 
         # effective combined pipe-grout resistance. assumes Rees 2016, eq. 3.6 applies
         resist_pg_effective = resist_bh_effective - resist_f_effective
@@ -197,9 +217,6 @@ class RadialShortTimeSolver:
             / log(radial_cells[CellProps.R_CENTER, soil_idx] / self.r_borehole)
         )
         weight_inside = conductance_inside / (conductance_inside + conductance_soil)
-
-        if final_time is None:
-            final_time = max(t_s * exp(-8.6), 49.0 * SEC_IN_HR)
 
         g = []
         g_bhw = []
@@ -275,10 +292,13 @@ class RadialShortTimeSolver:
             # Now handle the 1 to n-2 cases with numpy slicing and vectorization
             _b[1 : self.num_cells - 1] = -radial_cells[CellProps.TEMP, 1 : self.num_cells - 1]
 
-            # LAPACK writes the new cell temperatures into the right-hand side.
-            dgtsv(_dl, _d, _du, _b, overwrite_b=1)
-
-            radial_cells[CellProps.TEMP, :] = _b
+            _, _, _, temperatures, info = dgtsv(_dl, _d, _du, _b, overwrite_b=1)
+            if info != 0:
+                raise ValueError(
+                    f"STS solve failed for {bhe.pipe.type.name} at {bhe.borehole.H:g} m "
+                    f"after {time:g} s (LAPACK dgtsv info={info})."
+                )
+            radial_cells[CellProps.TEMP, :] = temperatures
 
             # compute standard g-functions
             g.append(two_pi_k * ((radial_cells[CellProps.TEMP, 0] - init_temp) / heat_flux - resist_bh_effective))
@@ -295,7 +315,17 @@ class RadialShortTimeSolver:
             if time >= final_time:
                 break
 
-        # quickly chop down the total values to a more manageable set
+        # A single time step has no interval to resample.
+        if len(lntts) == 1:
+            return STSResponse(
+                lntts=np.asarray(lntts),
+                g=np.asarray(g),
+                g_bhw=np.asarray(g_bhw),
+                g_sts=interp1d(lntts, g, kind="nearest"),
+                t_s=t_s,
+            )
+
+        # Resample longer responses on a uniform log-time grid.
         num_intervals = 30
         g_tmp = interp1d(lntts, g)
         uniform_lntts_vals = np.linspace(lntts[0], lntts[-1], num_intervals)

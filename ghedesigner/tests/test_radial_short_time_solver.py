@@ -1,5 +1,5 @@
 import unittest
-from math import log, pi, sqrt
+from math import inf, log, nan, pi, sqrt
 from unittest.mock import patch
 
 import numpy as np
@@ -121,6 +121,76 @@ def test_double_u_film_matches_cook_thesis_example():
     # BHResist's h is 1320 W/(m2 K). The old film and films at the wrong leg flow or divisor are at least 40% off.
     assert bhe._film_resistance() == pytest.approx(1 / (1292 * 4 * pi * 0.0216), rel=0.05)
     assert bhe.calc_effective_borehole_resistance() == pytest.approx(0.1597, rel=0.001)
+
+
+@pytest.mark.parametrize(
+    ("film", "total"),
+    [(0, 0.1), (-0.01, 0.1), (0.1, 0.1), (0.2, 0.1), (nan, 0.1), (inf, 0.1), (0.01, nan), (0.01, inf)],
+)
+def test_invalid_resistances_stop_before_radial_cells(double_u_pipe, film, total):
+    bhe = _double_u_borehole(double_u_pipe, 0.055, 0.5)
+    solver = bhe._sts_solver
+    with (
+        patch.object(solver, "fill_radial_cells", side_effect=AssertionError("Unexpected radial cells")),
+        pytest.raises(ValueError, match=r"0 < Rfilm < Rb\*") as error,
+    ):
+        solver.solve(bhe, total, film)
+    assert f"Rfilm={film}" in str(error.value)
+    assert f"Rb*={total}" in str(error.value)
+
+
+def test_double_u_rejects_pipe_grout_resistance_below_cutoff():
+    pipe = Pipe.init_double_u_tube_parallel(1.0, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+    bhe = _double_u_borehole(pipe, 0.055, 0.5, Fluid("propylene_glycol", percent=40), height=60, grout_k=2.0, ugt=5)
+    rb = bhe.calc_effective_borehole_resistance()
+    expected_wall = bhe.compute_sts_response().g_bhw[-1]
+
+    # No physical grout brings the film this close to Rb*, so set the film directly. As Rb* - Rfilm shrinks, the
+    # shared pipe and grout conductivity grows; without the cutoff, a 1e-12 m K/W gap gives a wrong wall response.
+    with (
+        patch.object(bhe, "_film_resistance", return_value=rb - 5e-9),
+        patch.object(bhe._sts_solver, "fill_radial_cells", side_effect=AssertionError("Unexpected radial cells")),
+        pytest.raises(ValueError, match=r"DOUBLEUTUBEPARALLEL at 60 m.*Rb\* - Rfilm"),
+    ):
+        bhe.compute_sts_response()
+
+    # Just above the cutoff the wall response stays close to the physical one.
+    with patch.object(bhe, "_film_resistance", return_value=rb - 2e-8):
+        response = bhe.compute_sts_response()
+    assert response.g_bhw[-1] == pytest.approx(expected_wall, abs=2e-3)
+
+
+@pytest.mark.parametrize("info", [-1, 2])
+def test_sts_stops_on_lapack_error(double_u_pipe, info):
+    bhe = _double_u_borehole(double_u_pipe, 0.055, 0.5)
+    with (
+        patch("ghedesigner.ghe.boreholes.radial_short_time_solver.dgtsv", return_value=(None,) * 4 + (info,)),
+        pytest.raises(ValueError, match=rf"120 s.*info={info}"),
+    ):
+        bhe.compute_sts_response(final_time=240)
+
+
+@pytest.mark.parametrize("duration", [0, -1, nan, inf, -inf])
+def test_invalid_duration_stops_before_radial_cells(duration):
+    pipe = Pipe.init_double_u_tube_parallel(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+    bhe = _double_u_borehole(pipe, 0.055, 0.5)
+    with (
+        patch.object(bhe._sts_solver, "fill_radial_cells", side_effect=AssertionError("Unexpected radial cells")),
+        pytest.raises(ValueError, match="final_time"),
+    ):
+        bhe.compute_sts_response(final_time=duration)
+
+
+@pytest.mark.parametrize("duration", [1, 120])
+def test_single_step_returns_one_sample(double_u_pipe, duration):
+    bhe = _double_u_borehole(double_u_pipe, 0.055, 0.5)
+    response = bhe.compute_sts_response(final_time=duration)
+    reference = bhe.compute_sts_response(final_time=121)
+    assert np.all(np.diff(reference.lntts) > 0)
+    assert response.lntts.tolist() == [log(120 / response.t_s)]
+    np.testing.assert_array_equal(response.g, reference.g[:1])
+    np.testing.assert_array_equal(response.g_bhw, reference.g_bhw[:1])
+    np.testing.assert_array_equal(response.g_sts(response.lntts), response.g)
 
 
 class TestRadialShortTimeSolver(unittest.TestCase):

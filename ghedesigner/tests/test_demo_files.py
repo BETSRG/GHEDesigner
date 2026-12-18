@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 from pandas.testing import assert_frame_equal
 
 from ghedesigner.constants import HOURS_IN_YEAR
@@ -1935,6 +1935,54 @@ def test_fixed_field_g_function_matches_simulation_pipe_model(tmp_path: Path, pi
     assert props["number_of_boreholes"] == ghe.nbh
     assert props["pipe_geometry"]["pipe_outer_diameter"]["value"] == pytest.approx(2 * equivalent.pipe.r_out)
     assert props["grout_thermal_conductivity"]["value"] == pytest.approx(equivalent.grout.k)
+
+
+def _run_cold_glycol_field(tmp_path: Path, arrangement: str) -> tuple[Result, Path]:
+    data = loads((Path(__file__).parents[2] / "demos" / "pre_designed_manual.json").read_text())
+    data["fluid"].update(fluid_type="propylene_glycol", concentration_percent=40)
+    data["soil"]["undisturbed_ground_temperature_c"] = 5.0
+    field = data["ground_heat_exchangers"]["ghe1"]
+    field["pipe"].update(arrangement=arrangement, thermal_conductivity_w_per_m_k=1.0)
+    field["grout"]["thermal_conductivity_w_per_m_k"] = 4.0
+    field["borehole"]["diameter_m"] = 0.11
+    field["fixed_borefield"]["active_borehole_length_m"] = 60.0
+    source = tmp_path / "cold_glycol.json"
+    source.write_text(dumps(data))
+    output = tmp_path / "results"
+    return CliRunner().invoke(run_manager_from_cli, [str(source), str(output)]), output
+
+
+def test_fixed_field_rejects_sts_film_above_total_resistance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # No physical double-U input reaches this check, so make the film equal Rb*.
+    monkeypatch.setattr(DoubleUTube, "_film_resistance", DoubleUTube.calc_effective_borehole_resistance)
+    result, output = _run_cold_glycol_field(tmp_path, "double_u_tube_parallel")
+    assert result.exit_code == 1, result.output
+    assert "DOUBLEUTUBEPARALLEL at 60 m" in result.output
+    assert "0 < Rfilm < Rb*" in result.output
+    assert not (output / "Gfunction.csv").exists()
+
+
+@pytest.mark.parametrize(
+    "arrangement",
+    [
+        pytest.param(
+            "single_u_tube",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason="Single U-tube Rb* uses 20 C while its film uses the ground temperature",
+            ),
+        ),
+        "double_u_tube_parallel",
+        "double_u_tube_series",
+    ],
+)
+def test_cold_glycol_field_writes_finite_g_function(tmp_path: Path, arrangement: str) -> None:
+    # Laminar glycol at 5 C. The old two-leg double-U film was twice the four-leg film and exceeded Rb* here.
+    result, output = _run_cold_glycol_field(tmp_path, arrangement)
+    assert result.exit_code == 0, result.output
+    exported = np.loadtxt(output / "Gfunction.csv", delimiter=",", skiprows=1)
+    assert np.all(np.isfinite(exported))
 
 
 @pytest.mark.parametrize(("connection", "flow_share"), [("series", 1.0), ("parallel", 0.5)])

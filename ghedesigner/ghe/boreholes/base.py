@@ -54,7 +54,10 @@ class BoreholeHeatExchanger(ABC):
         """Effective resistance of the fluid film facing the ground, in m.K/W."""
 
     def compute_sts_response(self, final_time: float | None = None) -> STSResponse:
-        """Compute a short-time response for the current borehole length."""
+        """Solve through the first 120-second step ending at or after final_time (positive, finite seconds).
+
+        The default duration depends on the current borehole length. A one-step solve returns one sample.
+        """
         return self._sts_solver.solve(
             self, self.calc_effective_borehole_resistance(), self._film_resistance(), final_time
         )
