@@ -50,10 +50,8 @@ class RadialShortTimeSolver:
         tube_radius: float,
         wall_thickness: float,
         fluid_area: float,
-        *,
-        borehole_radius: float | None = None,
     ) -> None:
-        self.r_borehole = bhe.borehole.r_b if borehole_radius is None else borehole_radius
+        self.r_borehole = bhe.borehole.r_b
         if isclose(tube_radius, self.r_borehole, rel_tol=1e-12):
             tube_radius = self.r_borehole
         elif tube_radius > self.r_borehole:
@@ -74,14 +72,14 @@ class RadialShortTimeSolver:
         self.r_far_field = 10
 
         self.r_out_tube = tube_radius
-        self.t_pipe_wall_actual = wall_thickness
-        self.r_in_tube = self.r_out_tube - self.t_pipe_wall_actual
+        self.t_pipe_wall_effective = wall_thickness
+        self.r_in_tube = self.r_out_tube - self.t_pipe_wall_effective
 
         # r_convection is set to r_in_tube - 1/4 * t_p
-        self.r_convection = self.r_in_tube - self.t_pipe_wall_actual / 4.0
+        self.r_convection = self.r_in_tube - self.t_pipe_wall_effective / 4.0
 
         # r_fluid is set to r_in_convection - 3/4 * t_p
-        self.r_fluid = max(0.0, self.r_convection - (3.0 / 4.0 * self.t_pipe_wall_actual))
+        self.r_fluid = max(0.0, self.r_convection - (3.0 / 4.0 * self.t_pipe_wall_effective))
 
         # Thicknesses of the grid regions
         self.thickness_soil_cell = (self.r_far_field - self.r_borehole) / self.num_soil_cells

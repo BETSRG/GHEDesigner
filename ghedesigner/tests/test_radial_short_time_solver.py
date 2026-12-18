@@ -1,5 +1,5 @@
 import unittest
-from math import log
+from math import log, pi, sqrt
 from unittest.mock import patch
 
 import numpy as np
@@ -7,6 +7,7 @@ import pytest
 
 from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.boreholes.core import Borehole
+from ghedesigner.ghe.boreholes.equivalent_single_u_tube import EquivalentSingleUTube
 from ghedesigner.ghe.boreholes.factory import get_bhe_object
 from ghedesigner.ghe.boreholes.radial_short_time_solver import CellProps
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
@@ -14,35 +15,112 @@ from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 
 
-@pytest.mark.parametrize(
-    "pipe_init", [Pipe.init_double_u_tube_parallel, Pipe.init_double_u_tube_series], ids=["parallel", "series"]
-)
-@pytest.mark.parametrize(("radius", "flow_lps"), [(0.070, 0.5), (0.055, 0.12)])
-def test_double_u_sts_matches_fitted_response_without_fitting(pipe_init, radius, flow_lps):
-    pipe = pipe_init(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
-    fluid = Fluid("Water")
-    bhe = get_bhe_object(
+@pytest.fixture(params=[Pipe.init_double_u_tube_parallel, Pipe.init_double_u_tube_series], ids=["parallel", "series"])
+def double_u_pipe(request):
+    return request.param(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+
+
+def _double_u_borehole(pipe, radius, flow_lps, fluid=None, height=100, grout_k=1, ugt=18.3):
+    fluid = fluid or Fluid("Water")
+    return get_bhe_object(
         pipe.type,
         flow_lps / 1000 * fluid.rho,
         fluid,
-        Borehole(2, radius, 135),
+        Borehole(2, radius, height),
         pipe,
-        Grout(1, 3901000),
-        Soil(2, 2343493, 18.3),
+        Grout(grout_k, 3901000),
+        Soil(2, 2343493, ugt),
     )
+
+
+def _four_leg_film(bhe):
+    # BHResist gives one leg's film at its per-U-tube flow; the four legs are in parallel.
+    return bhe.bhr_borehole.calc_fluid_resist(bhe.m_flow_borehole, bhe.soil.ugt) / 4
+
+
+@pytest.mark.parametrize(
+    ("radius", "report_radius", "flow_lps", "expected_fluid", "expected_wall"),
+    [
+        (0.055, 0.077095785, 0.12, 2.494698, 2.500015),
+        (0.055, 0.077095785, 0.50, 2.501139, 2.503248),
+        (0.070, 0.070, 0.12, 2.240563, 2.250511),
+        (0.070, 0.070, 0.50, 2.248819, 2.254635),
+    ],
+)
+def test_double_u_sts_at_drilled_radius(double_u_pipe, radius, report_radius, flow_lps, expected_fluid, expected_wall):
+    with patch.object(EquivalentSingleUTube, "from_volumes", side_effect=AssertionError("Unexpected reporting model")):
+        bhe = _double_u_borehole(double_u_pipe, radius, flow_lps)
+        response = bhe.compute_sts_response()
+
+    # Reporting may need extra clearance for two legs. The four physical legs set the STS grid.
+    fitted = bhe.to_single()
+    assert fitted.borehole.r_b == pytest.approx(report_radius)
+    assert bhe._film_resistance() == pytest.approx(_four_leg_film(bhe), rel=1e-13)
+    grid = bhe._sts_solver
+    assert grid.r_borehole == bhe.borehole.r_b == radius
+    assert grid.fluid_area == pytest.approx(4 * pi * double_u_pipe.r_in**2)
+    assert grid.r_out_tube == pytest.approx(2 * double_u_pipe.r_out)
+    assert grid.t_pipe_wall_effective == pytest.approx(sqrt(2) * (double_u_pipe.r_out - double_u_pipe.r_in))
+    assert np.exp(response.lntts[-1]) * response.t_s == pytest.approx(66.6 * 3600)
+    assert response.g[-1] == pytest.approx(expected_fluid, abs=1e-5)
+    assert response.g_bhw[-1] == pytest.approx(expected_wall, abs=1e-5)
+
+
+@pytest.mark.parametrize("flow_lps", [0.5, 0.12])
+def test_double_u_sts_differs_from_fitted_response_only_by_film(double_u_pipe, flow_lps):
+    bhe = _double_u_borehole(double_u_pipe, 0.070, flow_lps)
     for height, duration in [(135, 3600), (60, None)]:
         bhe.borehole.H = height
         fitted = bhe.to_single()
-        previous = fitted.compute_sts_response(duration)
+        film = _four_leg_film(bhe)
+        # The equivalent single U-tube has its own two-leg film. With the four-leg film it gives the same grid.
+        with patch.object(fitted, "_film_resistance", return_value=film):
+            previous = fitted.compute_sts_response(duration)
         with patch.object(bhe, "to_single", side_effect=AssertionError("STS requested a reporting fit")):
             response = bhe.compute_sts_response(duration)
-        assert bhe.borehole.r_b == radius
-        assert bhe._film_resistance() == pytest.approx(fitted._film_resistance(), rel=1e-13)
+        assert bhe.borehole.r_b == fitted.borehole.r_b == 0.070
+        assert bhe._film_resistance() == pytest.approx(film, rel=1e-13)
         assert response.t_s == previous.t_s
         np.testing.assert_array_equal(response.lntts, previous.lntts)
         # The old grout fit matched physical Rb* to the root finder's tolerance.
         np.testing.assert_allclose(response.g, previous.g, rtol=0, atol=1e-6)
         np.testing.assert_allclose(response.g_bhw, previous.g_bhw, rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("fluid_name", "percent", "ugt", "film", "rb_eff", "g_1h"),
+    [
+        # Leg Reynolds numbers are about 1075, 2680, and 8930. The laminar case was rejected with the two-leg film.
+        ("propylene_glycol", 40, 5.0, 0.050768, 0.099441, 0.104695),
+        ("propylene_glycol", 25, 10.0, 0.014355, 0.058199, 0.299772),
+        ("Water", 0, 18.3, 0.001835, 0.042726, 0.357286),
+    ],
+    ids=["laminar", "transitional", "turbulent"],
+)
+def test_double_u_film_uses_four_physical_legs(double_u_pipe, fluid_name, percent, ugt, film, rb_eff, g_1h):
+    fluid = Fluid(fluid_name, percent=percent)
+    bhe = _double_u_borehole(double_u_pipe, 0.055, 0.5, fluid, height=60, grout_k=4.5, ugt=ugt)
+    rb = bhe.calc_effective_borehole_resistance()
+    # BHResist splits the flow between the U-tubes for series too, so the film shares Rb*'s leg flow.
+    assert bhe._film_resistance() == pytest.approx(_four_leg_film(bhe), rel=1e-13)
+    assert bhe._film_resistance() == pytest.approx(film, abs=1e-6)
+    assert rb == pytest.approx(rb_eff, abs=1e-6)
+    # Rb* adds the four pipe walls and the grout to the same film, so the pipe and grout share stays positive.
+    assert rb - bhe._film_resistance() > bhe.bhr_borehole.calc_pipe_cond_resist() / 4
+    # The film shapes the early response; late-time values hardly depend on it.
+    response = bhe.compute_sts_response()
+    assert float(response.g_sts(log(3600 / response.t_s))) == pytest.approx(g_1h, abs=1e-5)
+
+
+def test_double_u_film_matches_cook_thesis_example():
+    # Cook (2021), Tables 3.1, 3.2, and 3.4: water at 20 C, 0.2 L/s, parallel legs at Re 5833 and h 1292 W/(m2 K).
+    # The film uses all four wetted perimeters. Table 3.4's 0.0952 m K/W "convective resistance" adds one leg's pipe
+    # wall to one leg's film, and Table 3.5's 0.132 m K/W comes from Eq. 3.17's misprinted n*pi*D^2 area.
+    pipe = Pipe.init_double_u_tube_parallel(0.4, 1542000, 0.0216, 0.0266, 0.0323, 1e-6)
+    bhe = _double_u_borehole(pipe, 0.075, 0.2, Fluid("Water", temperature=20), ugt=20)
+    # BHResist's h is 1320 W/(m2 K). The old film and films at the wrong leg flow or divisor are at least 40% off.
+    assert bhe._film_resistance() == pytest.approx(1 / (1292 * 4 * pi * 0.0216), rel=0.05)
+    assert bhe.calc_effective_borehole_resistance() == pytest.approx(0.1597, rel=0.001)
 
 
 class TestRadialShortTimeSolver(unittest.TestCase):

@@ -1,10 +1,9 @@
 from abc import ABC, abstractmethod
-from math import sqrt
 
 from bhr.borehole import Borehole as BHRBorehole
 from pygfunction.boreholes import Borehole
 
-from ghedesigner.constants import PI, TWO_PI
+from ghedesigner.constants import PI
 from ghedesigner.ghe.boreholes.radial_short_time_solver import RadialShortTimeSolver, STSResponse
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
@@ -49,11 +48,6 @@ class BoreholeHeatExchanger(ABC):
     def u_tube_mass_flow_rate(self) -> float:
         """Return the mass flow rate through one U-tube in kg/s."""
         return self.m_flow_borehole
-
-    def _init_single_u_grid(self, r_in: float, r_out: float, *, borehole_radius: float | None = None) -> None:
-        self._sts_solver = RadialShortTimeSolver(
-            self, sqrt(2) * r_out, r_out - r_in, TWO_PI * r_in**2, borehole_radius=borehole_radius
-        )
 
     @abstractmethod
     def _film_resistance(self) -> float:

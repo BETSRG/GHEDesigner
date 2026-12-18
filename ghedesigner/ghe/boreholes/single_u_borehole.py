@@ -1,10 +1,13 @@
+from math import sqrt
 from typing import cast
 
 from bhr.borehole import Borehole as BHRBorehole
 from bhr.single_u_borehole import SingleUBorehole as BHRSingleUBorehole
 from pygfunction.boreholes import Borehole
 
+from ghedesigner.constants import TWO_PI
 from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
+from ghedesigner.ghe.boreholes.radial_short_time_solver import RadialShortTimeSolver
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 
@@ -28,7 +31,9 @@ class SingleUTube(BoreholeHeatExchanger):
 
         self.init_bhr_borehole()
 
-        self._init_single_u_grid(pipe.r_in, pipe.r_out)
+        self._sts_solver = RadialShortTimeSolver(
+            self, sqrt(2) * pipe.r_out, pipe.r_out - pipe.r_in, TWO_PI * pipe.r_in**2
+        )
 
     def _film_resistance(self) -> float:
         # The two legs transfer heat through parallel fluid films.

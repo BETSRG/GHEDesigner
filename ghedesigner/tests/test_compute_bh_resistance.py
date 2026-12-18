@@ -52,7 +52,7 @@ def test_borehole_types_share_the_sts_entry_point():
 
 
 def test_equivalent_single_u_tube_is_fitted_only_for_reporting(make_bhe):
-    with patch.object(EquivalentSingleUTube, "fit", side_effect=AssertionError("Unexpected conductivity fit")):
+    with patch.object(EquivalentSingleUTube, "from_volumes", side_effect=AssertionError("Unexpected reporting model")):
         source = make_bhe(135)
         source.compute_sts_response(final_time=3600)
         if isinstance(source, SingleUTube):

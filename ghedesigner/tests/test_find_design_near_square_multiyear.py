@@ -74,7 +74,7 @@ class TestFindNearSquareMultiyearDesign(GHEBaseTest):
         )
         search = self.get_design(pipe, 0.5)
         u_tube_height = search.ghe.bhe.borehole.H
-        self.assertAlmostEqual(114.19, u_tube_height, delta=0.1)
+        self.assertAlmostEqual(114.13, u_tube_height, delta=0.1)
         borehole_location_data_rows = search.ghe.gFunction.bore_locations
         self.assertEqual(16, len(borehole_location_data_rows))
 

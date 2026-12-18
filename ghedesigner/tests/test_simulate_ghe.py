@@ -292,7 +292,7 @@ class TestGHE(GHEBaseTest):
         self.assertEqual(156, ghe.nbh)
         self.assert_value_matches_any(
             ghe.bhe.borehole.H,
-            [118.883587],
+            [118.877397],
             delta=0.1,
             label="double-u sized borehole height",
         )

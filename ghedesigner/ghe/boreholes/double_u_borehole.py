@@ -1,14 +1,15 @@
+from math import sqrt
 from typing import cast
 
 from bhr.borehole import Borehole as BHRBorehole
 from bhr.double_u_borehole import DoubleUTube as BHRDoubleUTube
-from bhr.pipe import Pipe as BHRPipe
 from pygfunction.boreholes import Borehole
 
-from ghedesigner.constants import PI
+from ghedesigner.constants import PI, TWO_PI
 from ghedesigner.enums import DoubleUTubeConnType
 from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
 from ghedesigner.ghe.boreholes.equivalent_single_u_tube import EquivalentSingleUTube
+from ghedesigner.ghe.boreholes.radial_short_time_solver import RadialShortTimeSolver
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
@@ -39,18 +40,13 @@ class DoubleUTube(BoreholeHeatExchanger):
         self.init_bhr_borehole()
         self.calc_fluid_pipe_resistance()
 
-        self._equivalent = EquivalentSingleUTube.from_volumes(borehole.r_b, *self.u_tube_volumes())
-        r_in, r_out = self._equivalent.r_in, self._equivalent.r_out
-        self._init_single_u_grid(r_in, r_out, borehole_radius=self._equivalent.borehole_radius)
-        # The two equivalent legs set the film diameter. Convection per metre is
-        # independent of length and pipe conductivity, so no conductivity fit is needed.
-        self._sts_leg = BHRPipe(
-            pipe_outer_diameter=2 * r_out,
-            pipe_dimension_ratio=2 * r_out / (r_out - r_in),
-            pipe_length=borehole.H,
-            pipe_conductivity=pipe.k,
-            fluid=fluid.scp_fluid,
-        )
+        # Four circular legs occupy the same area as a disk of radius 2 * r_out.
+        # The effective wall thickness uses two equal flow areas, as in the single U-tube grid.
+        # This radial approximation preserves fluid volume but underestimates pipe material volume.
+        fluid_area, pipe_area = self.u_tube_volumes()
+        r_in = sqrt(fluid_area / TWO_PI)
+        r_out = sqrt((fluid_area + pipe_area) / TWO_PI)
+        self._sts_solver = RadialShortTimeSolver(self, 2 * pipe.r_out, r_out - r_in, fluid_area)
 
     @staticmethod
     def calc_mass_flow_pipe(m_flow_borehole: float, config: DoubleUTubeConnType | None = None) -> float:
@@ -62,8 +58,11 @@ class DoubleUTube(BoreholeHeatExchanger):
             raise ValueError(f"Invalid flow configuration: {config!s}")
 
     def _film_resistance(self) -> float:
-        # Each equivalent leg carries full borehole flow. Their two films transfer heat in parallel.
-        return self._sts_leg.calc_conv_resist(self.m_flow_borehole, self.soil.ugt) / 2
+        # The four physical legs transfer heat through parallel fluid films. BHResist gives one leg's film at half the
+        # borehole flow, the film it also uses for Rb*. Rb* is at least the local resistance, which adds the pipe walls
+        # and grout to this film, so Rb* - Rfilm stays positive. BHResist halves the flow for series connections too,
+        # so the film and Rb* share that approximation.
+        return self.bhr_borehole.calc_fluid_resist(self.m_flow_borehole, self.soil.ugt) / 4
 
     def _make_bhr_borehole(self) -> BHRBorehole:
         r_out = cast(float, self.pipe.r_out)
@@ -118,7 +117,8 @@ class DoubleUTube(BoreholeHeatExchanger):
         return vol_fluid, vol_pipe
 
     def to_single(self) -> SingleUTube:
-        return self._equivalent.fit(
+        equivalent = EquivalentSingleUTube.from_volumes(self.borehole.r_b, *self.u_tube_volumes())
+        return equivalent.fit(
             self, fluid_pipe_resistance=self.R_fp, pipe_resistance=self.bhr_borehole.calc_pipe_cond_resist()
         )
 

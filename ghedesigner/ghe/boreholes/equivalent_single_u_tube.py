@@ -28,8 +28,8 @@ class EquivalentSingleUTube:
         r_in = sqrt(vol_fluid / (2 * PI))
         r_out = sqrt((vol_fluid + vol_pipe) / (2 * PI))
 
-        # If the two legs do not fit, enlarge the equivalent tube's radius. The physical borehole keeps its drilled
-        # radius.
+        # If the two legs do not fit, enlarge the reporting model's radius. The physical borehole keeps its drilled
+        # radius, and short-time responses never use this geometry.
         clearance = 2 * borehole_radius - 4 * r_out
         if clearance <= 0.0:
             borehole_radius -= clearance
