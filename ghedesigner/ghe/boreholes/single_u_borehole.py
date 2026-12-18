@@ -22,9 +22,13 @@ class SingleUTube(BoreholeHeatExchanger):
         pipe: Pipe,
         grout: Grout,
         soil: Soil,
+        *,
+        rb_temperature: float | None = None,
     ) -> None:
         super().__init__(m_flow_borehole, fluid, borehole, pipe, grout, soil)
         self.R_fp = 0.0
+        # Only the equivalent single U-tube for reporting sets this; physical boreholes use the ground temperature.
+        self._rb_temperature = rb_temperature
 
         # Ensure r_in and r_out are floats rather than list[float]
         if not isinstance(pipe.r_out, float) or not isinstance(pipe.r_in, float):
@@ -63,9 +67,6 @@ class SingleUTube(BoreholeHeatExchanger):
     def calc_fluid_pipe_resistance(self) -> float:
         self.R_fp = self.bhr_borehole.calc_fluid_pipe_resist(self.m_flow_borehole, self.soil.ugt)
         return self.R_fp
-
-    def calc_effective_borehole_resistance(self) -> float:
-        return self.bhr_borehole.calc_bh_resist(self.m_flow_borehole, self._sts_solver.init_temp)
 
     def calc_pressure_loss(self, mass_flow_rate: float, temperature: float) -> float:
         """Use BHResist to calculate loss through both legs of the U-tube."""

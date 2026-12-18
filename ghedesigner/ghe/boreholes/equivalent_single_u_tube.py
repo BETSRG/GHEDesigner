@@ -12,6 +12,12 @@ from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Grout
 from ghedesigner.utilities import solve_root
 
+# Temperature for the reporting model's Rb*, in C. At a cold ground temperature the fitted model cannot reach the Rb* of
+# some double U-tubes with laminar legs, because the equivalent leg's laminar film and pipe wall already exceed it. The
+# model therefore keeps the 20 C it used before Rb* moved to the ground temperature until the equivalent fit is
+# reworked.
+REPORTING_RB_TEMPERATURE = 20.0
+
 
 @dataclass(frozen=True)
 class EquivalentSingleUTube:
@@ -48,7 +54,15 @@ class EquivalentSingleUTube:
             pipe_k, source.pipe.rho_cp, self.r_in * 2, self.r_out * 2, self.shank_spacing, source.pipe.roughness
         )
         grout = Grout(source.grout.k, source.grout.rho_cp)
-        tube = SingleUTube(source.m_flow_borehole, source.fluid, borehole, pipe, grout, source.soil)
+        tube = SingleUTube(
+            source.m_flow_borehole,
+            source.fluid,
+            borehole,
+            pipe,
+            grout,
+            source.soil,
+            rb_temperature=REPORTING_RB_TEMPERATURE,
+        )
         self._fit_pipe(tube, fluid_pipe_resistance)
         self._fit_grout(tube, source.calc_effective_borehole_resistance())
         return tube

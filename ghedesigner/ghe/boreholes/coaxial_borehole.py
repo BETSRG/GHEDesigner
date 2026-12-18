@@ -66,10 +66,6 @@ class CoaxialPipe(BoreholeHeatExchanger):
         )
         return model
 
-    def calc_effective_borehole_resistance(self) -> float:
-        resist_bh_effective = self.bhr_borehole.calc_bh_resist(self.m_flow_borehole, self.soil.ugt)
-        return resist_bh_effective
-
     def calc_pressure_loss(self, mass_flow_rate: float, temperature: float) -> float:
         """Use BHResist pipe and friction equations for the inner tube and annulus."""
         if mass_flow_rate <= 0.0:

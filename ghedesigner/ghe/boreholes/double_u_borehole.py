@@ -95,10 +95,6 @@ class DoubleUTube(BoreholeHeatExchanger):
         self.R_fp = self.bhr_borehole.calc_fluid_pipe_resist(self.m_flow_borehole, self.soil.ugt)
         return self.R_fp
 
-    def calc_effective_borehole_resistance(self) -> float:
-        resist_bh_effective = self.bhr_borehole.calc_bh_resist(self.m_flow_borehole, self.soil.ugt)
-        return resist_bh_effective
-
     def calc_pressure_loss(self, mass_flow_rate: float, temperature: float) -> float:
         """Use BHResist for each U-tube path and honor the series/parallel connection."""
         bhr_borehole = cast(BHRDoubleUTube, self.bhr_borehole._bh)

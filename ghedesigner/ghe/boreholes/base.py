@@ -13,6 +13,8 @@ class BoreholeHeatExchanger(ABC):
     """Common resistance model and short-time response for a physical borehole."""
 
     _sts_solver: RadialShortTimeSolver
+    # Temperature for Rb*, in C. None means the undisturbed ground temperature, as for the fluid film.
+    _rb_temperature: float | None = None
 
     def __init__(
         self,
@@ -62,9 +64,14 @@ class BoreholeHeatExchanger(ABC):
             self, self.calc_effective_borehole_resistance(), self._film_resistance(), final_time
         )
 
-    @abstractmethod
     def calc_effective_borehole_resistance(self) -> float:
-        pass
+        """Return Rb* at the undisturbed ground temperature, the temperature of the fluid film resistance.
+
+        Only the equivalent single U-tube for reporting sets another temperature. Its Rb* and film then differ in
+        temperature, so it must not be used for an STS solve.
+        """
+        temperature = self.soil.ugt if self._rb_temperature is None else self._rb_temperature
+        return self.bhr_borehole.calc_bh_resist(self.m_flow_borehole, temperature)
 
     @abstractmethod
     def calc_pressure_loss(self, mass_flow_rate: float, temperature: float) -> float:

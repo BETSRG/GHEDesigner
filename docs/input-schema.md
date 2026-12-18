@@ -53,6 +53,10 @@ The `soil` object requires:
 - `volumetric_heat_capacity_j_per_m3_k`.
 - `undisturbed_ground_temperature_c`.
 
+BHResist evaluates each borehole's fluid film resistance and effective borehole resistance at
+`undisturbed_ground_temperature_c`. `property_evaluation_temperature_c` sets the fluid properties that GHEDesigner
+uses directly, such as the density that converts volumetric flow to mass flow.
+
 Horizontal pipe heat transfer additionally uses `soil.ground_temperature_model`, which contains
 `annual_temperature_amplitude_c`, `semiannual_temperature_amplitude_c`, `annual_phase_lag_days`, and
 `semiannual_phase_lag_days`. Validation requires it when `simulation_control.horizontal_simulation_considered` is true

@@ -10,7 +10,7 @@
     "number_of_boreholes": 340
   },
   "Network_Sizing_3GHE_6HP_RowWise": {
-    "active_borehole_length": 29641.9922,
+    "active_borehole_length": 29670.9961,
     "number_of_boreholes": 297
   },
   "Network_Sizing_4GHE_10HP_BUPCRS": {
@@ -18,7 +18,7 @@
     "number_of_boreholes": 333
   },
   "Network_Sizing_4GHE_10HP_RowWise": {
-    "active_borehole_length": 55312.4756,
+    "active_borehole_length": 55366.6504,
     "number_of_boreholes": 317
   },
   "find_design_bi_rectangle_constrained_single_u_tube": {
@@ -42,7 +42,7 @@
     "number_of_boreholes": 88
   },
   "find_design_bi_zoned_rectangle_single_u_tube": {
-    "active_borehole_length": 134.8683054998697,
+    "active_borehole_length": 134.972612,
     "number_of_boreholes": 68
   },
   "find_design_near_square_coaxial": {
@@ -92,7 +92,7 @@
     }
   ],
   "input_bldg0000056_odd_loads": {
-    "active_borehole_length": 76.958265,
+    "active_borehole_length": 76.999797,
     "number_of_boreholes": 2
   },
   "issue_97_interp_out_of_range": {

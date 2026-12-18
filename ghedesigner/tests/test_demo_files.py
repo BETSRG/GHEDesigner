@@ -1841,9 +1841,7 @@ def test_standalone_sizing_uses_each_building_mode_cop(
     np.testing.assert_allclose(ground_loads, expected * repeats)
 
 
-def test_standalone_sizing_skips_invalid_default_borehole_length(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_standalone_sizing_stays_within_borehole_length_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data = loads((Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json").read_text())
     data["simulation_control"]["sizing_years"] = 1
     data["fluid"].update(fluid_type="propylene_glycol", concentration_percent=40)
@@ -1854,7 +1852,7 @@ def test_standalone_sizing_skips_invalid_default_borehole_length(
     field["borehole"]["diameter_m"] = 0.11
     field["borefield_layout_constraints"]["length_m"] = 10
     field["loads"]["heat_transfer_rate_values_w"] = [10_000.0] * HOURS_IN_YEAR
-    # Film resistance exceeds Rb* at the manager's default 100 m, but the whole design range is valid.
+    # The manager's default 100 m lies outside the design range, so no trial may use it.
     field["design"].update(
         minimum_active_borehole_length_m=150,
         maximum_active_borehole_length_m=180,
@@ -1878,7 +1876,8 @@ def test_standalone_sizing_skips_invalid_default_borehole_length(
     assert max(trial_lengths) == 180
     system = loads((tmp_path / "SimulationSummary.json").read_text())["ghe_system"]
     assert system["number_of_boreholes"] == 4
-    assert system["active_borehole_length"]["value"] == pytest.approx(150)
+    assert system["active_borehole_length"]["value"] == pytest.approx(155.01, abs=0.01)
+    assert system["effective_borehole_resistance"]["value"] == pytest.approx(0.161603, abs=1e-6)
 
 
 @pytest.mark.parametrize("height", [88.3328195568267, 88.32], ids=["touching", "overlapping"])
@@ -1963,26 +1962,36 @@ def test_fixed_field_rejects_sts_film_above_total_resistance(tmp_path: Path, mon
 
 
 @pytest.mark.parametrize(
-    "arrangement",
+    ("arrangement", "film", "rb", "idf_grout_k"),
     [
-        pytest.param(
-            "single_u_tube",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="Single U-tube Rb* uses 20 C while its film uses the ground temperature",
-            ),
-        ),
-        "double_u_tube_parallel",
-        "double_u_tube_series",
+        ("single_u_tube", 0.0815798, 0.1183843, 4.0),
+        ("double_u_tube_parallel", 0.0507684, 0.0874950, 1.435531),
+        ("double_u_tube_series", 0.0507684, 0.0874950, 1.435531),
     ],
 )
-def test_cold_glycol_field_writes_finite_g_function(tmp_path: Path, arrangement: str) -> None:
-    # Laminar glycol at 5 C. The old two-leg double-U film was twice the four-leg film and exceeded Rb* here.
+def test_cold_glycol_field_writes_finite_g_function(
+    tmp_path: Path, arrangement: str, film: float, rb: float, idf_grout_k: float
+) -> None:
+    # Glycol at 5 C, with the film and Rb* both at the ground temperature. The single-U leg Reynolds number is about
+    # 2,150, in BHResist's laminar-turbulent blend, and the double-U legs are laminar. At 20 C the single-U Rb*
+    # (0.0427 m.K/W) was below this film. The old two-leg double-U film was twice the four-leg film and exceeded Rb*.
     result, output = _run_cold_glycol_field(tmp_path, arrangement)
     assert result.exit_code == 0, result.output
     exported = np.loadtxt(output / "Gfunction.csv", delimiter=",", skiprows=1)
     assert np.all(np.isfinite(exported))
+
+    data = loads((tmp_path / "cold_glycol.json").read_text())
+    field = _first_ghe(data)
+    manager = GroundHeatExchanger.init_from_dictionary(field, data["fluid"], data["soil"])
+    manager.ghe_setup(field)
+    bhe = manager.initialize_pre_designed_ghe().bhe
+    assert bhe._film_resistance() == pytest.approx(film, abs=1e-7)
+    assert bhe.calc_effective_borehole_resistance() == pytest.approx(rb, abs=1e-7)
+    # At the 5 C ground temperature the double-U reporting model cannot reach this Rb*, because its leg film alone
+    # exceeds it, so the model keeps the 20 C reference used before. The grout conductivity pins that reference.
+    summary = loads((output / "SimulationSummary.json").read_text())
+    assert summary["idf_system"]["effective_borehole_resistance"]["value"] == pytest.approx(rb, abs=1e-6)
+    assert summary["idf_system"]["grout_thermal_conductivity"]["value"] == pytest.approx(idf_grout_k, rel=1e-5)
 
 
 @pytest.mark.parametrize(("connection", "flow_share"), [("series", 1.0), ("parallel", 0.5)])

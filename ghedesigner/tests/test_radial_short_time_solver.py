@@ -236,12 +236,17 @@ class TestRadialShortTimeSolver(unittest.TestCase):
         # g-function (which subtracts R_b*) and the borehole-wall g-function nearly coincide
         self.assertAlmostEqual(response.g[-1], response.g_bhw[-1], delta=0.005)
 
-        # Single-U resistance and the initial radial cell temperatures use the same temperature.
+        # The initial cell temperature does not set Rb*, which uses the ground temperature like the fluid film.
         solver = bh._sts_solver
         solver.init_temp = 15.0
         cells = solver.fill_radial_cells(bh, 0.01, 0.1)
         np.testing.assert_array_equal(cells[CellProps.TEMP], 15.0)
-        self.assertAlmostEqual(bh.calc_effective_borehole_resistance(), bh.bhr_borehole.calc_bh_resist(m_dot_bh, 15.0))
+        self.assertAlmostEqual(
+            bh.calc_effective_borehole_resistance(), bh.bhr_borehole.calc_bh_resist(m_dot_bh, soil.ugt)
+        )
+        self.assertNotAlmostEqual(
+            bh.calc_effective_borehole_resistance(), bh.bhr_borehole.calc_bh_resist(m_dot_bh, 15.0)
+        )
 
         # The interpolator uses the time grid and fluid curve of this solve.
         response = bh.compute_sts_response(final_time=3600)
