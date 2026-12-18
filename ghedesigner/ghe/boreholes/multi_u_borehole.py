@@ -150,24 +150,30 @@ class MultipleUTube(GHEDesignerBoreholeWithMultiplePipes):
         self.soil = soil
         self.grout = grout
         self.flow_config = config
-        self.bhr_borehole = BHRBorehole()
         self.n_pipes = 2
 
-        self.bhr_borehole.init_double_u_borehole(
-            borehole_diameter=borehole.r_b * 2,
-            pipe_outer_diameter=(2.0 * pipe.r_out),
-            pipe_dimension_ratio=(2.0 * pipe.r_out) / (pipe.r_out - pipe.r_in),
-            length=borehole.H,
-            shank_space=(pipe.s / 2.0 + pipe.r_out),
-            pipe_conductivity=pipe.k,
-            grout_conductivity=grout.k,
-            soil_conductivity=soil.k,
+        self.init_bhr_borehole()
+        self.calc_fluid_pipe_resistance()
+
+    def _make_bhr_borehole(self) -> BHRBorehole:
+        r_out = cast(float, self.pipe.r_out)
+        r_in = cast(float, self.pipe.r_in)
+        model = BHRBorehole()
+        model.init_double_u_borehole(
+            borehole_diameter=self.borehole.r_b * 2,
+            pipe_outer_diameter=2.0 * r_out,
+            pipe_dimension_ratio=2.0 * r_out / (r_out - r_in),
+            length=self.borehole.H,
+            shank_space=self.pipe.s / 2.0 + r_out,
+            pipe_conductivity=self.pipe.k,
+            grout_conductivity=self.grout.k,
+            soil_conductivity=self.soil.k,
             boundary_condition="UNIFORM_BOREHOLE_WALL_TEMP",
             pipe_inlet_arrangement="ADJACENT",
             fluid=self.fluid.scp_fluid,
         )
 
-        self.calc_fluid_pipe_resistance()
+        return model
 
     def u_tube_mass_flow_rate(self) -> float:
         """Return the mass flow rate through one U-tube in kg/s: parallel U-tubes split the borehole flow."""

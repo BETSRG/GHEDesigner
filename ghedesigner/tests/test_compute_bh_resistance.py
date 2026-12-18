@@ -9,11 +9,41 @@ from bhr.single_u_borehole import SingleUBorehole as BHRSingleUBorehole
 from ghedesigner.enums import DoubleUTubeConnType
 from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.boreholes.core import Borehole
+from ghedesigner.ghe.boreholes.factory import get_bhe_object
 from ghedesigner.ghe.boreholes.multi_u_borehole import MultipleUTube
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 from ghedesigner.tests.test_base_case import GHEBaseTest
+
+
+@pytest.mark.parametrize(
+    "pipe",
+    [
+        Pipe.init_single_u_tube(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6),
+        Pipe.init_double_u_tube_parallel(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6),
+        Pipe.init_double_u_tube_series(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6),
+        Pipe.init_coaxial((0.4, 0.4), 1542000, 0.0442, 0.05, 0.0974, 0.11, 1e-6),
+    ],
+    ids=lambda pipe: pipe.type.name,
+)
+def test_effective_resistance_follows_trial_length(pipe):
+    fluid = Fluid("Water")
+    grout = Grout(1.0, 3901000)
+    soil = Soil(2.0, 2343493, 18.3)
+
+    def make_bhe(height):
+        borehole = Borehole(burial_depth=2.0, borehole_radius=0.07, borehole_height=height)
+        return get_bhe_object(pipe.type, 0.0005 * fluid.rho, fluid, borehole, pipe, grout, soil)
+
+    trial = make_bhe(135)
+    original = trial.calc_effective_borehole_resistance()
+    for height in (60, 100, 135):
+        trial.borehole.H = height
+        expected = make_bhe(height).calc_effective_borehole_resistance()
+        if height != 135:
+            assert expected != pytest.approx(original)
+        assert trial.calc_effective_borehole_resistance() == pytest.approx(expected)
 
 
 class TestBHResistance(GHEBaseTest):

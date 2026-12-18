@@ -1,5 +1,6 @@
 from abc import abstractmethod
 
+from bhr.borehole import Borehole as BHRBorehole
 from pygfunction.boreholes import Borehole
 
 from ghedesigner.constants import PI, TWO_PI
@@ -23,6 +24,21 @@ class GHEDesignerBoreholeBase:
         self.grout = grout
         self.fluid = fluid
         self.borehole = borehole
+
+    @abstractmethod
+    def _make_bhr_borehole(self) -> BHRBorehole:
+        """Build the resistance model from the current geometry and materials."""
+
+    def init_bhr_borehole(self) -> None:
+        self._bhr_borehole = self._make_bhr_borehole()
+        self._bhr_height = self.borehole.H
+
+    @property
+    def bhr_borehole(self) -> BHRBorehole:
+        # BHResist copies the length at initialization. Sizing changes H in place.
+        if self._bhr_height != self.borehole.H:
+            self.init_bhr_borehole()
+        return self._bhr_borehole
 
     def u_tube_mass_flow_rate(self) -> float:
         """Return the mass flow rate through one U-tube in kg/s."""

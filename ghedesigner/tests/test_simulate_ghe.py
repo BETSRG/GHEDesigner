@@ -232,7 +232,7 @@ class TestGHE(GHEBaseTest):
         self.assertEqual(156, ghe.nbh)
         self.assert_value_matches_any(
             ghe.bhe.borehole.H,
-            [127.8, 130.3500025949447],
+            [127.960436],
             delta=0.1,
             label="single-u sized borehole height",
         )
@@ -288,7 +288,7 @@ class TestGHE(GHEBaseTest):
         self.assertEqual(156, ghe.nbh)
         self.assert_value_matches_any(
             ghe.bhe.borehole.H,
-            [118.647766],
+            [118.883587],
             delta=0.1,
             label="double-u sized borehole height",
         )
@@ -392,7 +392,7 @@ class TestGHE(GHEBaseTest):
         self.assertEqual(156, ghe.nbh)
         self.assert_value_matches_any(
             ghe.bhe.borehole.H,
-            [116.309795],
+            [116.745009],
             delta=0.1,
             label="coaxial sized borehole height",
         )

@@ -34,7 +34,7 @@
     "number_of_boreholes": 72
   },
   "find_design_bi_rectangle_double_u_tube_series": {
-    "active_borehole_length": 127.778537,
+    "active_borehole_length": 127.582981,
     "number_of_boreholes": 77
   },
   "find_design_bi_rectangle_single_u_tube": {
@@ -46,11 +46,11 @@
     "number_of_boreholes": 68
   },
   "find_design_near_square_coaxial": {
-    "active_borehole_length": 125.101019,
+    "active_borehole_length": 124.81334,
     "number_of_boreholes": 144
   },
   "find_design_near_square_double_u_tube": {
-    "active_borehole_length": 130.268937,
+    "active_borehole_length": 130.198163,
     "number_of_boreholes": 144
   },
   "find_design_near_square_single_u_tube": {
@@ -58,11 +58,11 @@
     "number_of_boreholes": 156
   },
   "find_design_rectangle_coaxial": {
-    "active_borehole_length": 96.376117,
+    "active_borehole_length": 96.217974,
     "number_of_boreholes": 99
   },
   "find_design_rectangle_double_u_tube": {
-    "active_borehole_length": 132.113243,
+    "active_borehole_length": 132.057253,
     "number_of_boreholes": 77
   },
   "find_design_rectangle_single_u_tube": {
@@ -92,11 +92,11 @@
     }
   ],
   "input_bldg0000056_odd_loads": {
-    "active_borehole_length": 77.13374677014814,
+    "active_borehole_length": 76.958265,
     "number_of_boreholes": 2
   },
   "issue_97_interp_out_of_range": {
-    "active_borehole_length": 163.357136,
+    "active_borehole_length": 160.288377,
     "number_of_boreholes": 180
   },
   "pre_designed_manual": {

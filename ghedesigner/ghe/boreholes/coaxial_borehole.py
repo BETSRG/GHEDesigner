@@ -33,21 +33,25 @@ class CoaxialPipe(GHEDesignerBoreholeWithMultiplePipes):
         # Store pipe roughness
         self.roughness = self.pipe.roughness
 
-        self.bhr_borehole = BHRBorehole()
-        self.bhr_borehole.init_coaxial_borehole(
-            borehole_diameter=borehole.r_b * 2,
+        self.init_bhr_borehole()
+
+    def _make_bhr_borehole(self) -> BHRBorehole:
+        model = BHRBorehole()
+        model.init_coaxial_borehole(
+            borehole_diameter=self.borehole.r_b * 2,
             outer_pipe_outer_diameter=(2.0 * self.r_out_out),
             outer_pipe_dimension_ratio=(2.0 * self.r_out_out) / (self.r_out_out - self.r_out_in),
-            outer_pipe_conductivity=pipe.k[1],
+            outer_pipe_conductivity=self.pipe.k[1],
             inner_pipe_outer_diameter=(2.0 * self.r_in_out),
             inner_pipe_dimension_ratio=(2.0 * self.r_in_out) / (self.r_in_out - self.r_in_in),
-            inner_pipe_conductivity=pipe.k[0],
-            length=borehole.H,
-            grout_conductivity=grout.k,
-            soil_conductivity=soil.k,
+            inner_pipe_conductivity=self.pipe.k[0],
+            length=self.borehole.H,
+            grout_conductivity=self.grout.k,
+            soil_conductivity=self.soil.k,
             boundary_condition="UNIFORM_BOREHOLE_WALL_TEMP",
             fluid=self.fluid.scp_fluid,
         )
+        return model
 
     def calc_effective_borehole_resistance(self) -> float:
         resist_bh_effective = self.bhr_borehole.calc_bh_resist(self.m_flow_borehole, self.soil.ugt)

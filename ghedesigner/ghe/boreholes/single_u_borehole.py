@@ -44,8 +44,6 @@ class SingleUTube(GHEDesignerBoreholeBase):
         self.soil = soil
         self.grout = grout
 
-        self.bhr_borehole = BHRBorehole()
-
         # Ensure r_in and r_out are floats rather than list[float]
         if not isinstance(pipe.r_out, float) or not isinstance(pipe.r_in, float):
             raise TypeError("pipe r_in and r_out must be floats")
@@ -113,15 +111,11 @@ class SingleUTube(GHEDesignerBoreholeBase):
         self.calc_time_in_sec = max([self.t_s * exp(-8.6), 49.0 * SEC_IN_HR])
         self.g_sts = None
 
-    def init_bhr_borehole(self) -> None:
-        """(Re)build the bhr borehole from the current geometry and conductivities.
-
-        bhr copies these values when the borehole is initialized, so this must be called
-        again whenever ``pipe.k`` or ``grout.k`` changes, or bhr keeps using the old values.
-        """
+    def _make_bhr_borehole(self) -> BHRBorehole:
         r_out = cast(float, self.pipe.r_out)
         r_in = cast(float, self.pipe.r_in)
-        self.bhr_borehole.init_single_u_borehole(
+        model = BHRBorehole()
+        model.init_single_u_borehole(
             borehole_diameter=self.borehole.r_b * 2,
             pipe_outer_diameter=(2.0 * r_out),
             pipe_dimension_ratio=(2.0 * r_out) / (r_out - r_in),
@@ -133,6 +127,7 @@ class SingleUTube(GHEDesignerBoreholeBase):
             boundary_condition="UNIFORM_BOREHOLE_WALL_TEMP",
             fluid=self.fluid.scp_fluid,
         )
+        return model
 
     def calc_fluid_pipe_resistance(self) -> float:
         self.R_fp = self.bhr_borehole.calc_fluid_pipe_resist(self.m_flow_borehole, self.soil.ugt)
