@@ -1890,13 +1890,14 @@ def test_fixed_field_g_function_matches_simulation_pipe_model(tmp_path: Path, pi
     result = CliRunner().invoke(run_manager_from_cli, ["--convert", "IDF", str(tmp_path / "SimulationSummary.json")])
     assert result.exit_code == 0, result.output
     props = loads((tmp_path / "SimulationSummary.json").read_text())["idf_system"]
+    equivalent = ghe.bhe.to_single()
     assert props["number_of_boreholes"] == ghe.nbh
-    assert props["pipe_geometry"]["pipe_outer_diameter"]["value"] == pytest.approx(2 * ghe.bhe_eq.pipe.r_out)
-    assert props["grout_thermal_conductivity"]["value"] == pytest.approx(ghe.bhe_eq.grout.k)
+    assert props["pipe_geometry"]["pipe_outer_diameter"]["value"] == pytest.approx(2 * equivalent.pipe.r_out)
+    assert props["grout_thermal_conductivity"]["value"] == pytest.approx(equivalent.grout.k)
 
 
 @pytest.mark.parametrize(("connection", "flow_share"), [("series", 1.0), ("parallel", 0.5)])
-@pytest.mark.parametrize("grout_k", [1.0], ids=["standard"])
+@pytest.mark.parametrize("grout_k", [1.0, 6.0], ids=["standard", "unattainable-grout-fit"])
 def test_double_u_field_dictionary_reports_physical_and_equivalent_models(
     connection: str, flow_share: float, grout_k: float
 ) -> None:
@@ -1924,7 +1925,26 @@ def test_double_u_field_dictionary_reports_physical_and_equivalent_models(
     assert physical["mass_flow_pipe"] == {"value": pytest.approx(pipe_flow), "units": "kg/s"}
     reynolds = 4 * pipe_flow / (np.pi * field["pipe"]["inner_diameter_m"] * ghe.bhe.fluid.mu)
     assert physical["reynolds"] == {"value": pytest.approx(reynolds), "units": ""}
+    # The type is known even when no equivalent grout conductivity can reproduce the physical resistance.
     assert report["equivalent_borehole_heat_exchanger"] == {"type": str(SingleUTube)}
+
+
+def test_sizing_writes_no_outputs_when_equivalent_fit_fails(tmp_path: Path) -> None:
+    data = loads((Path(__file__).parents[2] / "demos" / "find_design_rectangle_double_u_tube.json").read_text())
+    data["simulation_control"]["sizing_years"] = 1
+    field = data["ground_heat_exchangers"]["ghe1"]
+    # Sizing succeeds, but no equivalent grout conductivity reproduces Rb* at these lengths.
+    field["grout"]["thermal_conductivity_w_per_m_k"] = 6.0
+    field["design"]["maximum_active_borehole_length_m"] = 100
+    source = tmp_path / "unattainable_grout_fit.json"
+    source.write_text(dumps(data))
+    output = tmp_path / "results"
+
+    result = CliRunner().invoke(run_manager_from_cli, [str(source), str(output)])
+
+    assert result.exit_code == 1, result.output
+    assert "Cannot bracket the equivalent grout conductivity" in result.output
+    assert not output.exists() or not any(output.iterdir())
 
 
 @pytest.mark.parametrize("demo_file_path", get_test_input_files(), ids=lambda f: "Demo: " + f.stem)

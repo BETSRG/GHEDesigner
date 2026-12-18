@@ -161,8 +161,8 @@ class TestGHE(GHEBaseTest):
         ghe.simulate(TimestepType.HOURLY)
 
         g, g_bhw = ghe.grab_g_function(self.B / self.H)
-        t1 = log(SEC_IN_HR / ghe.bhe_eq.t_s)
-        t2 = log(2 * SEC_IN_HR / ghe.bhe_eq.t_s)
+        t1 = log(SEC_IN_HR / ghe.sts_response.t_s)
+        t2 = log(2 * SEC_IN_HR / ghe.sts_response.t_s)
         scale = pulse_watts / (self.H * TWO_PI * self.soil.k)
         fluid_offset = pulse_watts * (
             ghe.bhe.calc_effective_borehole_resistance() / self.H - 1 / (2 * self.m_flow_borehole * self.fluid.cp)
@@ -273,6 +273,9 @@ class TestGHE(GHEBaseTest):
             self.hourly_extraction_ground_loads,
         )
 
+        schedule = ghe.hybrid_load
+        self.assertIs(schedule.bhe, ghe.bhe)
+        self.assertIs(schedule.sts_response, ghe.sts_response)
         max_hp_eft, min_hp_eft = ghe.simulate(method=TimestepType.HYBRID)
 
         self.assert_value_matches_any(
@@ -285,6 +288,7 @@ class TestGHE(GHEBaseTest):
 
         ghe.size(TimestepType.HYBRID, self.max_height, self.min_height, self.max_eft, self.min_eft)
 
+        self.assertIs(ghe.hybrid_load, schedule)
         self.assertEqual(156, ghe.nbh)
         self.assert_value_matches_any(
             ghe.bhe.borehole.H,
@@ -336,10 +340,10 @@ class TestGHE(GHEBaseTest):
 
                 self.assertEqual(self.min_height, ghe.bhe.borehole.H)
                 # The IDF export reads the equivalent single U-tube's length.
-                self.assertEqual(self.min_height, ghe.bhe_eq.borehole.H)
-                reported = (list(ghe.hp_eft), list(ghe.dTb), ghe.bhe_eq.t_s)
+                self.assertEqual(self.min_height, ghe.bhe.to_single().borehole.H)
+                reported = (list(ghe.hp_eft), list(ghe.dTb), ghe.sts_response.t_s)
                 ghe.simulate(method=TimestepType.HYBRID)
-                self.assertEqual(reported, (list(ghe.hp_eft), list(ghe.dTb), ghe.bhe_eq.t_s))
+                self.assertEqual(reported, (list(ghe.hp_eft), list(ghe.dTb), ghe.sts_response.t_s))
 
     def test_coaxial_tube(self):
         # Define a borehole

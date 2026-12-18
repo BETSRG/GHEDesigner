@@ -2,6 +2,7 @@ from typing import cast
 
 from bhr.borehole import Borehole as BHRBorehole
 from bhr.coaxial_borehole import Coaxial as BHRCoaxial
+from bhr.pipe import Pipe as BHRPipe
 from pygfunction.boreholes import Borehole
 
 from ghedesigner.constants import PI
@@ -37,6 +38,21 @@ class CoaxialPipe(BoreholeHeatExchanger):
         self.init_bhr_borehole()
         fluid_area, pipe_area = self.concentric_tube_volumes()
         self._equivalent = EquivalentSingleUTube.from_volumes(borehole.r_b, fluid_area, pipe_area)
+        r_in, r_out = self._equivalent.r_in, self._equivalent.r_out
+        self._init_single_u_grid(r_in, r_out, borehole_radius=self._equivalent.borehole_radius)
+        # The two equivalent legs set the film diameter. Convection per metre is
+        # independent of length and pipe conductivity, so no conductivity fit is needed.
+        self._sts_leg = BHRPipe(
+            pipe_outer_diameter=2 * r_out,
+            pipe_dimension_ratio=2 * r_out / (r_out - r_in),
+            pipe_length=borehole.H,
+            pipe_conductivity=self.pipe.k[1],
+            fluid=fluid.scp_fluid,
+        )
+
+    def _film_resistance(self) -> float:
+        # Each equivalent leg carries full borehole flow. Their two films transfer heat in parallel.
+        return self._sts_leg.calc_conv_resist(self.m_flow_borehole, self.soil.ugt) / 2
 
     def _make_bhr_borehole(self) -> BHRBorehole:
         model = BHRBorehole()

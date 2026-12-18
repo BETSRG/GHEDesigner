@@ -1,5 +1,5 @@
 from dataclasses import FrozenInstanceError
-from math import isfinite, pi
+from math import isfinite, log, pi
 from unittest.mock import Mock, patch
 
 import pytest
@@ -200,13 +200,14 @@ class TestEquivalentPipes(GHEBaseTest):
                 equivalent = source.to_single()
                 # Rebuild from the fitted materials and check both resistance targets.
                 equivalent.init_bhr_borehole()
-                fitted_rb = equivalent.bhr_borehole.calc_bh_resist(equivalent.m_flow_borehole, equivalent.init_temp)
+                fitted_rb = equivalent.calc_effective_borehole_resistance()
                 self.assertAlmostEqual(fitted_rb, source.calc_effective_borehole_resistance(), delta=1e-6)
                 self.assertAlmostEqual(equivalent.calc_fluid_pipe_resistance(), source.R_fp, delta=1e-6)
                 self.assertGreater(equivalent.grout.k, 7.0)
                 self.assertEqual(source.grout.k, grout_k)
-                _, g = equivalent.calc_sts_g_functions()
-                self.assertTrue(all(isfinite(value) for value in g))
+                response = source.compute_sts_response(final_time=3600)
+                self.assertAlmostEqual(response.lntts[-1], log(3600 / response.t_s))
+                self.assertTrue(all(isfinite(value) for value in response.g))
 
         source = DoubleUTube(m_flow_borehole, fluid, borehole, pipe, Grout(6.0, rho_cp_g), soil)
         original_model = source.bhr_borehole
@@ -217,3 +218,6 @@ class TestEquivalentPipes(GHEBaseTest):
         self.assertIs(source.bhr_borehole, original_model)
         self.assertEqual(source.grout.k, 6.0)
         self.assertEqual(source.pipe.k, k_p)
+        response = source.compute_sts_response(final_time=3600)
+        self.assertTrue(all(isfinite(value) for value in response.g))
+        self.assertTrue(all(isfinite(value) for value in response.g_bhw))

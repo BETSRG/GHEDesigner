@@ -24,6 +24,8 @@ from ghedesigner.district_system import (
     timestep_params_generator,
 )
 from ghedesigner.enums import BHType, CentralLoopType, DesignGeomType, SimCompType
+from ghedesigner.ghe.boreholes.radial_short_time_solver import STSResponse
+from ghedesigner.ghe.ground_loads import HybridLoad
 from ghedesigner.ghe.horizontal_pipe_heat_exchange import calc_pipe_wall_resistance
 from ghedesigner.ghe.hp_hybrid_loads_processor import ProcessLoads, Zone, enforce_minimum_timestep
 from ghedesigner.ghe.pipe import Pipe
@@ -111,6 +113,24 @@ class TestDistrictSys(GHEBaseTest):
 
         assert ghx.aggregator.response_ages[0] == pytest.approx(2.0 * 3600.0)
         assert history_term == pytest.approx(-1.0)
+
+    def test_double_u_field_response_follows_design_height(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+        data = load_input_file(path)
+        field = data["ground_heat_exchangers"]["ghe1"]
+        field["pipe"]["arrangement"] = "double_u_tube_parallel"
+        trial = GHEHPSystem(path, data).ground_heat_exchangers[0]
+        initial_resistance = trial.bh_effective_resist
+        trial.update_ghe_design_height(60.0)
+        trial.update_ghe_parameters()
+
+        field["fixed_borefield"]["active_borehole_length_m"] = 60.0
+        fresh = GHEHPSystem(path, data).ground_heat_exchangers[0]
+        # The first hourly step uses the double U-tube's short-time response.
+        assert trial.bh_effective_resist != pytest.approx(initial_resistance)
+        assert trial.bh_effective_resist == pytest.approx(fresh.bh_effective_resist)
+        assert trial.step_gfunction_evals[0] == pytest.approx(fresh.step_gfunction_evals[0])
+        assert trial.c_n[0] == pytest.approx(fresh.c_n[0])
 
     def test_field_load_history_survives_shutdown_and_restarts_for_each_design(self):
         path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
@@ -1040,6 +1060,21 @@ class TestDistrictSys(GHEBaseTest):
         assert processor.fluid.temperature == pytest.approx(data["fluid"]["property_evaluation_temperature_c"])
         assert processor.fluid.concentration_percent == pytest.approx(data["fluid"]["concentration_percent"])
 
+    def test_hybrid_extraction_and_rejection_use_physical_double_u_tube(self):
+        data = load_input_file(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+        data["ground_heat_exchangers"]["ghe1"]["pipe"]["arrangement"] = "double_u_tube_parallel"
+        processor = ProcessLoads()
+        processor.read_data_from_json_file(data)
+        processor.read_hp_load_from_json(data)
+        with patch("ghedesigner.ghe.hp_hybrid_loads_processor.HybridLoad", wraps=HybridLoad) as loads:
+            processor.run_hybrid_pipeline()
+
+        self.assertIsInstance(processor.sts_response, STSResponse)
+        self.assertEqual(loads.call_count, 2)
+        for call in loads.call_args_list:
+            self.assertIs(call.kwargs["bhe"], processor.bhe)
+            self.assertIs(call.kwargs["sts_response"], processor.sts_response)
+
     def test_hybrid_reference_preserves_pipe_arrangement_and_converts_borehole_flow(self):
         cases = [
             ("Network_Sizing_3GHE_6HP_BUPCRS.json", BHType.SINGLEUTUBE),
@@ -1047,13 +1082,6 @@ class TestDistrictSys(GHEBaseTest):
             ("find_design_rectangle_double_u_tube.json", BHType.DOUBLEUTUBEPARALLEL),
             ("find_design_rectangle_coaxial.json", BHType.COAXIAL),
         ]
-
-        class FakeBhe:
-            def to_single(self):
-                return self
-
-            def calc_sts_g_functions(self):
-                pass
 
         for pipe_demo, expected_type in cases:
             with self.subTest(pipe_demo=pipe_demo):
@@ -1068,7 +1096,7 @@ class TestDistrictSys(GHEBaseTest):
                 def fake_get_bhe_object(bhe_type, mass_flow_borehole, *_args):
                     captured["bhe_type"] = bhe_type
                     captured["mass_flow_borehole"] = mass_flow_borehole
-                    return FakeBhe()
+                    return Mock(spec=["compute_sts_response"])
 
                 processor = ProcessLoads()
                 with patch(

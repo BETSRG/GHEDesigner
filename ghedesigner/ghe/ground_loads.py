@@ -6,15 +6,16 @@ import numpy as np
 from scipy.interpolate import interp1d
 
 from ghedesigner.constants import HRS_IN_DAY, MONTHS_IN_YEAR, SEC_IN_HR, TWO_PI
-from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
+from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
+from ghedesigner.ghe.boreholes.radial_short_time_solver import STSResponse
 
 
 class HybridLoad:
     def __init__(
         self,
         raw_loads: list,
-        bhe: SingleUTube,
-        radial_numerical: SingleUTube,
+        bhe: BoreholeHeatExchanger,
+        sts_response: STSResponse,
         start_month: int,
         end_month: int,
         peaks_every_year=False,
@@ -34,11 +35,9 @@ class HybridLoad:
             self.peak_retain_start = month_difference
             self.peak_retain_end = month_difference
 
-        # Store the borehole heat exchanger
+        # The physical borehole supplies soil conductivity and effective resistance.
         self.bhe = bhe
-        # Store the radial numerical g-function value
-        # Note: this is intended to be a scipy.interp1d object
-        self.radial_numerical = radial_numerical
+        self.sts_response = sts_response
         self.years = years
 
         # Get the number of days in each month for a given year (make 0 NULL)
@@ -264,10 +263,10 @@ class HybridLoad:
         two_day_fluid_temps_pk,
         two_day_fluid_temps_nm,
     ):
-        ts = self.radial_numerical.t_s
+        ts = self.sts_response.t_s
         two_pi_k = TWO_PI * self.bhe.soil.k
         resist_bh_effective = self.bhe.calc_effective_borehole_resistance()
-        g_sts = self.radial_numerical.g_sts
+        g_sts = self.sts_response.g_sts
 
         hour_time = np.array(range(2 * HRS_IN_DAY + 1))
         # Two day peak cooling load scaled down by average (q_max - q_avg)

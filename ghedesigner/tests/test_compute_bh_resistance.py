@@ -1,15 +1,20 @@
+from inspect import isabstract
 from math import pi
 from typing import cast
+from unittest.mock import patch
 
+import numpy as np
 import pytest
 from bhr.coaxial_borehole import Coaxial as BHRCoaxial
 from bhr.double_u_borehole import DoubleUTube as BHRDoubleUTube
 from bhr.single_u_borehole import SingleUBorehole as BHRSingleUBorehole
 
 from ghedesigner.enums import DoubleUTubeConnType
+from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
 from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.boreholes.core import Borehole
 from ghedesigner.ghe.boreholes.double_u_borehole import DoubleUTube
+from ghedesigner.ghe.boreholes.equivalent_single_u_tube import EquivalentSingleUTube
 from ghedesigner.ghe.boreholes.factory import get_bhe_object
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.pipe import Pipe
@@ -17,9 +22,8 @@ from ghedesigner.media import Fluid, Grout, Soil
 from ghedesigner.tests.test_base_case import GHEBaseTest
 
 
-@pytest.mark.parametrize(
-    "pipe",
-    [
+@pytest.fixture(
+    params=[
         Pipe.init_single_u_tube(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6),
         Pipe.init_double_u_tube_parallel(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6),
         Pipe.init_double_u_tube_series(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6),
@@ -27,23 +31,93 @@ from ghedesigner.tests.test_base_case import GHEBaseTest
     ],
     ids=lambda pipe: pipe.type.name,
 )
-def test_effective_resistance_follows_trial_length(pipe):
+def make_bhe(request):
+    pipe = request.param
     fluid = Fluid("Water")
-    grout = Grout(1.0, 3901000)
-    soil = Soil(2.0, 2343493, 18.3)
 
-    def make_bhe(height):
+    def make(height):
         borehole = Borehole(burial_depth=2.0, borehole_radius=0.07, borehole_height=height)
+        grout = Grout(1.0, 3901000)
+        soil = Soil(2.0, 2343493, 18.3)
         return get_bhe_object(pipe.type, 0.0005 * fluid.rho, fluid, borehole, pipe, grout, soil)
 
+    return make
+
+
+def test_borehole_types_share_the_sts_entry_point():
+    assert isabstract(BoreholeHeatExchanger)
+    for exchanger in (SingleUTube, DoubleUTube, CoaxialPipe):
+        assert not isabstract(exchanger)
+        assert exchanger.compute_sts_response is BoreholeHeatExchanger.compute_sts_response
+
+
+def test_equivalent_single_u_tube_is_fitted_only_for_reporting(make_bhe):
+    with patch.object(EquivalentSingleUTube, "fit", side_effect=AssertionError("Unexpected conductivity fit")):
+        source = make_bhe(135)
+        source.compute_sts_response(final_time=3600)
+        if isinstance(source, SingleUTube):
+            assert source.to_single() is source
+            return
+
+    original = source.to_single()
+    source.borehole.H = 60
+    current = source.to_single()
+    fresh = make_bhe(60).to_single()
+    assert isinstance(current, SingleUTube)
+    assert original.borehole.H == 135
+    assert current.borehole.H == 60
+    assert current.pipe is not source.pipe
+    assert current.grout is not source.grout
+    assert current.pipe.k == fresh.pipe.k
+    assert current.grout.k == fresh.grout.k
+    assert current.calc_effective_borehole_resistance() == pytest.approx(
+        source.calc_effective_borehole_resistance(), abs=1e-6
+    )
+
+
+def test_resistance_and_sts_follow_trial_length(make_bhe):
     trial = make_bhe(135)
     original = trial.calc_effective_borehole_resistance()
     for height in (60, 100, 135):
         trial.borehole.H = height
-        expected = make_bhe(height).calc_effective_borehole_resistance()
+        fresh = make_bhe(height)
+        expected = fresh.calc_effective_borehole_resistance()
         if height != 135:
             assert expected != pytest.approx(original)
         assert trial.calc_effective_borehole_resistance() == pytest.approx(expected)
+
+        trial_sts = trial.compute_sts_response()
+        fresh_sts = fresh.compute_sts_response()
+        if isinstance(trial, DoubleUTube):
+            assert trial.to_single().calc_effective_borehole_resistance() == pytest.approx(expected, abs=1e-6)
+        np.testing.assert_array_equal(trial_sts.lntts, fresh_sts.lntts)
+        np.testing.assert_array_equal(trial_sts.g, fresh_sts.g)
+        np.testing.assert_array_equal(trial_sts.g_bhw, fresh_sts.g_bhw)
+
+
+def test_sts_response_samples_are_read_only(make_bhe):
+    response = make_bhe(100).compute_sts_response(final_time=3600)
+    for samples in (response.lntts, response.g, response.g_bhw, response.g_sts.x, response.g_sts.y):
+        with pytest.raises(ValueError, match="read-only"):
+            samples[0] = 9999.0
+    np.testing.assert_array_equal(response.g_sts(response.lntts), response.g)
+
+
+def test_sts_response_survives_next_solve(make_bhe):
+    trial = make_bhe(135)
+    first = trial.compute_sts_response(final_time=3600)
+    reference = make_bhe(135).compute_sts_response(final_time=3600)
+    trial.borehole.H = 60
+    second = trial.compute_sts_response()
+
+    assert first is not second
+    assert first.t_s == reference.t_s
+    assert first.t_s != second.t_s
+    np.testing.assert_array_equal(first.lntts, reference.lntts)
+    np.testing.assert_array_equal(first.g, reference.g)
+    np.testing.assert_array_equal(first.g_bhw, reference.g_bhw)
+    midpoints = (reference.lntts[1:] + reference.lntts[:-1]) / 2
+    np.testing.assert_array_equal(first.g_sts(midpoints), reference.g_sts(midpoints))
 
 
 class TestBHResistance(GHEBaseTest):

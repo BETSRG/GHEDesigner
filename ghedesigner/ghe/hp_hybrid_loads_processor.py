@@ -81,11 +81,11 @@ class Zone:
 
         return self.q_rej, self.q_ext
 
-    def generate_hybrid_loads(self, bhe, radial_numerical, start_month, end_month):
+    def generate_hybrid_loads(self, bhe, sts_response, start_month, end_month):
         ext_obj = HybridLoad(
             raw_loads=self.q_ext[1:],
             bhe=bhe,
-            radial_numerical=radial_numerical,
+            sts_response=sts_response,
             start_month=start_month,
             end_month=end_month,
             peaks_every_year=False,
@@ -94,7 +94,7 @@ class Zone:
         rej_obj = HybridLoad(
             raw_loads=-self.q_rej[1:],
             bhe=bhe,
-            radial_numerical=radial_numerical,
+            sts_response=sts_response,
             start_month=start_month,
             end_month=end_month,
             peaks_every_year=False,
@@ -168,7 +168,7 @@ class ProcessLoads:
         self.hp_data = None
 
         self.bhe = None
-        self.bhe_eq = None
+        self.sts_response = None
 
         self.mass_flow_rate = None
         self.mass_flow_borehole = None
@@ -317,16 +317,15 @@ class ProcessLoads:
             self.soil,
         )
 
-        self.bhe_eq = self.bhe.to_single()
-        self.bhe_eq.calc_sts_g_functions()
+        self.sts_response = self.bhe.compute_sts_response()
 
     def generate_hybrid_ground_loads(self):
         for zone in self.zones:
             zone.q_clg, zone.q_htg = zone.initialize_load_arrays(self.n_years)
             zone.q_rej, zone.q_ext = zone.convert_hp_loads_to_ground_loads()
             zone.generate_hybrid_loads(
-                bhe=self.bhe_eq,
-                radial_numerical=self.bhe_eq,
+                bhe=self.bhe,
+                sts_response=self.sts_response,
                 start_month=self.start_month,
                 end_month=self.end_month,
             )

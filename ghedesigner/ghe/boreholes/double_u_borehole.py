@@ -2,6 +2,7 @@ from typing import cast
 
 from bhr.borehole import Borehole as BHRBorehole
 from bhr.double_u_borehole import DoubleUTube as BHRDoubleUTube
+from bhr.pipe import Pipe as BHRPipe
 from pygfunction.boreholes import Borehole
 
 from ghedesigner.constants import PI
@@ -39,6 +40,17 @@ class DoubleUTube(BoreholeHeatExchanger):
         self.calc_fluid_pipe_resistance()
 
         self._equivalent = EquivalentSingleUTube.from_volumes(borehole.r_b, *self.u_tube_volumes())
+        r_in, r_out = self._equivalent.r_in, self._equivalent.r_out
+        self._init_single_u_grid(r_in, r_out, borehole_radius=self._equivalent.borehole_radius)
+        # The two equivalent legs set the film diameter. Convection per metre is
+        # independent of length and pipe conductivity, so no conductivity fit is needed.
+        self._sts_leg = BHRPipe(
+            pipe_outer_diameter=2 * r_out,
+            pipe_dimension_ratio=2 * r_out / (r_out - r_in),
+            pipe_length=borehole.H,
+            pipe_conductivity=pipe.k,
+            fluid=fluid.scp_fluid,
+        )
 
     @staticmethod
     def calc_mass_flow_pipe(m_flow_borehole: float, config: DoubleUTubeConnType | None = None) -> float:
@@ -48,6 +60,10 @@ class DoubleUTube(BoreholeHeatExchanger):
             return m_flow_borehole / 2.0
         else:
             raise ValueError(f"Invalid flow configuration: {config!s}")
+
+    def _film_resistance(self) -> float:
+        # Each equivalent leg carries full borehole flow. Their two films transfer heat in parallel.
+        return self._sts_leg.calc_conv_resist(self.m_flow_borehole, self.soil.ugt) / 2
 
     def _make_bhr_borehole(self) -> BHRBorehole:
         r_out = cast(float, self.pipe.r_out)

@@ -901,7 +901,6 @@ class GHX(BaseSimComp):
         self.bh_type = self.ghe_manager.pipe.type
         self.split_ratio: float = 0.1
 
-        self.two_pi_k_recip = 1.0 / (TWO_PI * self.ghe_manager.soil.k)
         self.time_array = time_array
 
         self.num_timesteps = num_timesteps
@@ -1109,9 +1108,10 @@ class GHX(BaseSimComp):
         self.nbh = ghe_object.nbh
 
         b_over_h = self.b / self.height
-        ghe_object.bhe_eq.calc_sts_g_functions()
+        self.two_pi_k_recip = 1.0 / (TWO_PI * ghe_object.bhe.soil.k)
+        ghe_object.update_sts_g_functions()
         self.g, _ = ghe_object.grab_g_function(b_over_h)
-        self.ts = ghe_object.bhe_eq.t_s
+        self.ts = ghe_object.sts_response.t_s
         self.bh_effective_resist = ghe_object.bhe.calc_effective_borehole_resistance()
         self.dq = np.zeros(self.num_timesteps, dtype=float)
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))

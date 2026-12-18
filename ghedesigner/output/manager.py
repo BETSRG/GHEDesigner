@@ -201,11 +201,10 @@ class OutputManager:
 
         ghe = self.design.ghe
         tracker = self.design.searchTracker
-
-        output_directory.mkdir(parents=True, exist_ok=True)
         paths = standalone_output_paths(output_directory, fixed_field=False, file_suffix=file_suffix)
 
-        # Text summary
+        # Build every output before writing any file. The JSON summary fits the equivalent single U-tube,
+        # which can fail after sizing succeeds, and a failure must not leave partial results on disk.
         txt = TextSerializer.summary_text(
             self.allocated_width,
             self.project_name,
@@ -216,22 +215,12 @@ class OutputManager:
             ghe,
             tracker,
         )
-        paths["text_summary"].write_text(txt, encoding="utf-8")
-
-        # CSVs
-        with paths["timesteps"].open("w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerows(_get_loading_data(ghe, self.object_name))
-
-        with paths["borefield"].open("w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerows(_get_borehole_location_data(ghe, self.object_name))
-
-        with paths["loads"].open("w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerows(_get_hourly_loading_data(ghe, self.object_name))
-
-        with paths["g_function"].open("w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerows(_get_g_function_data(ghe, self.object_name))
-
-        # JSON summary
+        csv_rows = {
+            "timesteps": _get_loading_data(ghe, self.object_name),
+            "borefield": _get_borehole_location_data(ghe, self.object_name),
+            "loads": _get_hourly_loading_data(ghe, self.object_name),
+            "g_function": _get_g_function_data(ghe, self.object_name),
+        }
         obj = JsonSerializer.summary_object(
             ghe,
             tracker,
@@ -242,10 +231,16 @@ class OutputManager:
             self.model_name,
             self.load_method,
         )
-
         obj["g_function_file"] = paths["g_function"].name
+        summary_json = dumps(obj, indent=2)
+
+        output_directory.mkdir(parents=True, exist_ok=True)
+        paths["text_summary"].write_text(txt, encoding="utf-8")
+        for key, rows in csv_rows.items():
+            with paths[key].open("w", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerows(rows)
         with paths["summary"].open("w", newline="", encoding="utf-8") as f:
-            f.write(dumps(obj, indent=2))
+            f.write(summary_json)
 
     def write_presized_output_files(
         self,

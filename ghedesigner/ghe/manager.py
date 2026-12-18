@@ -789,22 +789,21 @@ class GroundHeatExchanger:  # TODO: Rename this.  Just GHEDesignerManager?  GHED
         bhe = get_bhe_object(
             self.pipe.type, m_flow_borehole, self.fluid, self.pygfunction_borehole, self.pipe, self.grout, self.soil
         )
-        bhe_eq = bhe.to_single()
-        log_time_sts, g_sts = bhe_eq.calc_sts_g_functions()
-        g_bhw = bhe_eq.g_bhw
+        sts_response = bhe.compute_sts_response()
+        log_time_sts = sts_response.lntts.tolist()
 
         g_interp = combine_sts_lts(
             log_time_lts,
             g_lts.tolist(),
-            log_time_sts.tolist(),
-            g_sts.tolist(),
+            log_time_sts,
+            sts_response.g.tolist(),
         )
 
         g_bhw_interp = combine_sts_lts(
             log_time_lts,
             g_lts.tolist(),
-            log_time_sts.tolist(),
-            g_bhw.tolist(),
+            log_time_sts,
+            sts_response.g_bhw.tolist(),
         )
 
         return g_interp.x, g_interp.y, g_bhw_interp.y

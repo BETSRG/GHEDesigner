@@ -18,7 +18,7 @@ class JsonSerializer:
     @staticmethod
     def system_properties(ghe: GHE, *, equivalent: bool = False) -> dict[str, Any]:
         """Describe the physical borefield or its equivalent single-U-tube model for IDF export."""
-        bhe = ghe.bhe_eq if equivalent else ghe.bhe
+        bhe = ghe.bhe.to_single() if equivalent else ghe.bhe
         # pipe geometry + reynolds
         if isinstance(bhe.pipe.r_out, float):
             pipe_geometry = {
