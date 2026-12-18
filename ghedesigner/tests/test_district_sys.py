@@ -115,6 +115,35 @@ class TestDistrictSys(GHEBaseTest):
         assert ghx.aggregator.response_ages[0] == pytest.approx(2.0 * 3600.0)
         assert history_term == pytest.approx(-1.0)
 
+    def test_district_layout_ignores_later_edits_to_caller_coordinates(self):
+        system = GHEHPSystem(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+        ghx = system.ground_heat_exchangers[0]
+        layout = [[0.0, 0.0], [5.0, 0.0], [0.0, 5.0], [5.0, 5.0]]
+        coordinates = copy.deepcopy(layout)
+        ghx.update_ghe_design_coordinate(coordinates)
+        ghx.update_ghe_parameters()
+        system.append_new_coordinates("first")
+        height = ghx.ghe_manager.pre_designed_height
+        g_before = ghx.g(1.0)
+
+        for point in coordinates:
+            point[0] *= 2
+            point[1] *= 2
+
+        assert ghx.borefield_coordinates == ghx.ghe_manager.pre_designed_locations == layout
+        # A same-height update reuses the field, and a new height rebuilds it from the stored layout.
+        ghx.update_ghe_design_height(height)
+        ghx.update_ghe_parameters()
+        assert ghx.g(1.0) == g_before
+        ghx.update_ghe_design_height(height - 1.0)
+        ghx.update_ghe_parameters()
+        assert ghx.ghe_manager.current_ghe.b_spacing == pytest.approx(5.0)
+        assert ghx.borefield_coordinates == layout
+
+        # The recorded history keeps the layout of its iteration.
+        ghx.borefield_coordinates[1][0] = 7.0
+        assert system.coordinate_locations[0] == {"name": "first", ghx.name: layout}
+
     def test_double_u_field_response_follows_design_height(self):
         path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
         data = load_input_file(path)

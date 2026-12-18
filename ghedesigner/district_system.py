@@ -5,6 +5,7 @@ import math
 import time
 import warnings
 from abc import ABC, abstractmethod
+from copy import deepcopy
 from importlib import resources
 from itertools import product
 from math import cos, isclose, sin
@@ -1081,7 +1082,8 @@ class GHX(BaseSimComp):
             self.ghe_designed = True
             self.ghe_manager.pre_designed_height = self.ghe_manager.max_height
             self.is_bypassed = False
-            self.borefield_coordinates = new_coordinates
+            # Copy the layout so later edits to the caller's list cannot change the reported or rebuilt field.
+            self.borefield_coordinates = deepcopy(new_coordinates)
             self.ghe_manager.pre_designed_locations = self.borefield_coordinates
             self.ghe_manager.initialize_pre_designed_ghe()
 
@@ -2307,7 +2309,8 @@ class GHEHPSystem:
         return max((excess for excess in excesses if excess is not None), default=0.0)
 
     def append_new_coordinates(self, iteration_name: str) -> None:
-        coordinates = {ghe.name: ghe.borefield_coordinates for ghe in self.ground_heat_exchangers}
+        # Each entry records the layouts at this iteration, so it must not follow later changes.
+        coordinates = {ghe.name: deepcopy(ghe.borefield_coordinates) for ghe in self.ground_heat_exchangers}
         # The network reserves the "__" prefix for IDs, so this fallback cannot collide with a field.
         label = "__iteration_name" if "name" in coordinates else "name"
         self.coordinate_locations[len(self.coordinate_locations)] = {label: iteration_name, **coordinates}

@@ -1,3 +1,4 @@
+from copy import deepcopy
 from math import log
 
 import numpy as np
@@ -145,8 +146,8 @@ class GFunction:
         self.g_lts: dict = g_lts  # g-functions (LTS) keyed by height
         # ln(t/ts) values that apply to all the heights
         self.log_time: list = log_time
-        # (x, y) coordinates of boreholes
-        self.bore_locations: list = bore_locations
+        # Keep the coordinates used to compute these curves even if the caller edits the layout.
+        self.bore_locations: list = deepcopy(bore_locations)
         # self.time: dict = {}  # the time values in years
 
         # an interpolation table for B/H ratios, D, r_b (used in the method

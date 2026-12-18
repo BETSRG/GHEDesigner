@@ -1,3 +1,4 @@
+from copy import copy
 from math import ceil
 
 import numpy as np
@@ -43,9 +44,9 @@ class GHE:
         m_flow_borehole = self.v_flow_borehole / 1000.0 * fluid.rho
         self.m_flow_borehole = m_flow_borehole
 
-        # Borehole Heat Exchanger
+        # Managers and searches reuse their borehole for later trials. Each field owns its geometry.
         self.bhe_type = bhe_type
-        self.bhe = get_bhe_object(bhe_type, m_flow_borehole, fluid, borehole, pipe, grout, soil)
+        self.bhe = get_bhe_object(bhe_type, m_flow_borehole, fluid, copy(borehole), pipe, grout, soil)
 
         # gFunction object
         self.gFunction = g_function
