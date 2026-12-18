@@ -58,22 +58,10 @@ class TestGHE(GHEBaseTest):
         # Thermal properties
         # ------------------
         # Pipe
-        self.pipe_s = Pipe.init_single_u_tube(
-            conductivity=k_p,
-            rho_cp=rho_cp_p,
-            inner_diameter=d_in,
-            outer_diameter=d_out,
-            shank_spacing=s,
-            roughness=epsilon,
-        )
-        self.pipe_d = Pipe.init_double_u_tube_series(
-            conductivity=k_p,
-            rho_cp=rho_cp_p,
-            inner_diameter=d_in,
-            outer_diameter=d_out,
-            shank_spacing=s,
-            roughness=epsilon,
-        )
+        u_tube_parameters = (k_p, rho_cp_p, d_in, d_out, s, epsilon)
+        self.pipe_s = Pipe.init_single_u_tube(*u_tube_parameters)
+        self.pipe_parallel = Pipe.init_double_u_tube_parallel(*u_tube_parameters)
+        self.pipe_series = Pipe.init_double_u_tube_series(*u_tube_parameters)
         self.pipe_c = Pipe.init_coaxial(
             conductivity=k_p_c,
             rho_cp=rho_cp_p,
@@ -252,7 +240,7 @@ class TestGHE(GHEBaseTest):
             self.log_time,
             self.coordinates,
             self.fluid,
-            self.pipe_d,
+            self.pipe_parallel,
             self.grout,
             self.soil,
         )
@@ -264,7 +252,7 @@ class TestGHE(GHEBaseTest):
             BHType.DOUBLEUTUBEPARALLEL,
             self.fluid,
             borehole,
-            self.pipe_d,
+            self.pipe_parallel,
             self.grout,
             self.soil,
             g_function,
@@ -302,7 +290,7 @@ class TestGHE(GHEBaseTest):
         loads = [0.002 * load for load in self.hourly_extraction_ground_loads]
         for bh_type, pipe in (
             (BHType.SINGLEUTUBE, self.pipe_s),
-            (BHType.DOUBLEUTUBESERIES, self.pipe_d),
+            (BHType.DOUBLEUTUBESERIES, self.pipe_series),
             (BHType.COAXIAL, self.pipe_c),
         ):
             with self.subTest(bh_type=bh_type):

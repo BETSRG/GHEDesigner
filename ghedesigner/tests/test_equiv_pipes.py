@@ -162,7 +162,6 @@ class TestEquivalentPipes(GHEBaseTest):
         # Define a borehole
         borehole = Borehole(borehole_height=h, burial_depth=d, borehole_radius=dia / 2.0)
 
-        # Double U-tube defaults to parallel
         double_u_tube = DoubleUTube(m_flow_borehole, fluid, borehole, pipe, grout, soil)
 
         val = "Intermediate variables"

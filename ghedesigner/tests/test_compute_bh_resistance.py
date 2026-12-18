@@ -9,7 +9,7 @@ from bhr.coaxial_borehole import Coaxial as BHRCoaxial
 from bhr.double_u_borehole import DoubleUTube as BHRDoubleUTube
 from bhr.single_u_borehole import SingleUBorehole as BHRSingleUBorehole
 
-from ghedesigner.enums import DoubleUTubeConnType
+from ghedesigner.enums import BHType, DoubleUTubeConnType
 from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
 from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.boreholes.core import Borehole
@@ -73,6 +73,54 @@ def test_equivalent_single_u_tube_is_fitted_only_for_reporting(make_bhe):
     assert current.calc_effective_borehole_resistance() == pytest.approx(
         source.calc_effective_borehole_resistance(), abs=1e-6
     )
+
+
+@pytest.mark.parametrize(
+    ("pipe_init", "connection", "flow_share"),
+    [
+        (Pipe.init_double_u_tube_series, DoubleUTubeConnType.SERIES, 1.0),
+        (Pipe.init_double_u_tube_parallel, DoubleUTubeConnType.PARALLEL, 0.5),
+    ],
+)
+def test_double_u_infers_connection_from_pipe(pipe_init, connection, flow_share):
+    pipe = pipe_init(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+    args = (0.5, Fluid("Water"), Borehole(2, 0.055), pipe, Grout(1, 3901000), Soil(2, 2343493, 18.3))
+    reference = get_bhe_object(pipe.type, *args)
+    for bhe in (DoubleUTube(*args), DoubleUTube(*args, config=None), DoubleUTube(*args, config=connection)):
+        assert bhe.flow_config is connection
+        assert bhe.as_dict()["flow_config"] == connection.name
+        assert bhe.m_flow_pipe == bhe.m_flow_borehole * flow_share
+        assert bhe.calc_mass_flow_pipe(0.8) == 0.8 * flow_share
+        assert bhe.calc_pressure_loss(0.5, 18.3) == reference.calc_pressure_loss(0.5, 18.3)
+
+
+@pytest.mark.parametrize(
+    ("pipe_init", "conflicting_config", "conflicting_type"),
+    [
+        (Pipe.init_double_u_tube_series, DoubleUTubeConnType.PARALLEL, BHType.DOUBLEUTUBEPARALLEL),
+        (Pipe.init_double_u_tube_parallel, DoubleUTubeConnType.SERIES, BHType.DOUBLEUTUBESERIES),
+    ],
+)
+def test_double_u_rejects_conflicting_connections(pipe_init, conflicting_config, conflicting_type):
+    pipe = pipe_init(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+    args = (0.5, Fluid("Water"), Borehole(2, 0.055), pipe, Grout(1, 3901000), Soil(2, 2343493, 18.3))
+    with pytest.raises(ValueError, match=pipe.type.name):
+        DoubleUTube(*args, config=conflicting_config)
+    with pytest.raises(ValueError, match=pipe.type.name):
+        get_bhe_object(conflicting_type, *args)
+
+
+def test_double_u_rejects_single_u_pipe():
+    pipe = Pipe.init_single_u_tube(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+    with pytest.raises(ValueError, match=pipe.type.name):
+        DoubleUTube(0.5, Fluid("Water"), Borehole(2, 0.055), pipe, Grout(1, 3901000), Soil(2, 2343493, 18.3))
+
+
+@pytest.mark.parametrize("pipe_init", [Pipe.init_double_u_tube_parallel, Pipe.init_double_u_tube_series])
+def test_single_u_rejects_double_u_pipe(pipe_init):
+    pipe = pipe_init(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+    with pytest.raises(ValueError, match=pipe.type.name):
+        SingleUTube(0.5, Fluid("Water"), Borehole(2, 0.055), pipe, Grout(1, 3901000), Soil(2, 2343493, 18.3))
 
 
 def test_resistance_and_sts_follow_trial_length(make_bhe):
@@ -209,14 +257,7 @@ class TestBHResistance(GHEBaseTest):
         rho_cp_p = 1542000.0  # pipe volumetric heat capacity (J/K.m3)
         epsilon = 1.0e-6  # pipe roughness (m)
 
-        pipe = Pipe.init_double_u_tube_series(
-            conductivity=k_p,
-            inner_diameter=d_in,
-            outer_diameter=d_out,
-            shank_spacing=s,
-            roughness=epsilon,
-            rho_cp=rho_cp_p,
-        )
+        pipe_parameters = (k_p, rho_cp_p, d_in, d_out, s, epsilon)
 
         # soil
         k_s = 2.0  # Ground thermal conductivity (W/m.K)
@@ -237,9 +278,8 @@ class TestBHResistance(GHEBaseTest):
         m_flow_borehole = v_flow_borehole / 1000.0 * fluid.rho  # mass flow rate (kg/s)
 
         # Series
-        double_u_tube_series = DoubleUTube(
-            m_flow_borehole, fluid, borehole, pipe, grout, soil, DoubleUTubeConnType.SERIES
-        )
+        series_pipe = Pipe.init_double_u_tube_series(*pipe_parameters)
+        double_u_tube_series = DoubleUTube(m_flow_borehole, fluid, borehole, series_pipe, grout, soil)
         r_b_series = double_u_tube_series.calc_effective_borehole_resistance()
         re = DoubleUTube.compute_reynolds(double_u_tube_series.m_flow_pipe, r_in, fluid)
 
@@ -253,9 +293,8 @@ class TestBHResistance(GHEBaseTest):
         )
 
         # Parallel
-        double_u_tube_parallel = DoubleUTube(
-            m_flow_borehole, fluid, borehole, pipe, grout, soil, DoubleUTubeConnType.PARALLEL
-        )
+        parallel_pipe = Pipe.init_double_u_tube_parallel(*pipe_parameters)
+        double_u_tube_parallel = DoubleUTube(m_flow_borehole, fluid, borehole, parallel_pipe, grout, soil)
         r_b_parallel = double_u_tube_parallel.calc_effective_borehole_resistance()
         re = DoubleUTube.compute_reynolds(double_u_tube_parallel.m_flow_pipe, r_in, fluid)
 

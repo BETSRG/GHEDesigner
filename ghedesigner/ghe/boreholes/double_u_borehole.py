@@ -6,7 +6,7 @@ from bhr.double_u_borehole import DoubleUTube as BHRDoubleUTube
 from pygfunction.boreholes import Borehole
 
 from ghedesigner.constants import PI, TWO_PI
-from ghedesigner.enums import DoubleUTubeConnType
+from ghedesigner.enums import BHType, DoubleUTubeConnType
 from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
 from ghedesigner.ghe.boreholes.equivalent_single_u_tube import EquivalentSingleUTube
 from ghedesigner.ghe.boreholes.radial_short_time_solver import RadialShortTimeSolver
@@ -24,7 +24,7 @@ class DoubleUTube(BoreholeHeatExchanger):
         pipe: Pipe,
         grout: Grout,
         soil: Soil,
-        config=DoubleUTubeConnType.PARALLEL,
+        config: DoubleUTubeConnType | None = None,
     ) -> None:
         # Ensure r_in and r_out are floats rather than list[float]
         if not isinstance(pipe.r_out, float) or not isinstance(pipe.r_in, float):
@@ -32,9 +32,17 @@ class DoubleUTube(BoreholeHeatExchanger):
 
         super().__init__(m_flow_borehole, fluid, borehole, pipe, grout, soil)
 
+        if pipe.type == BHType.DOUBLEUTUBESERIES:
+            self.flow_config = DoubleUTubeConnType.SERIES
+        elif pipe.type == BHType.DOUBLEUTUBEPARALLEL:
+            self.flow_config = DoubleUTubeConnType.PARALLEL
+        else:
+            raise ValueError(f"DoubleUTube requires a double-U pipe, got {pipe.type.name}.")
+        if config is not None and config != self.flow_config:
+            raise ValueError(f"Connection {config!s} conflicts with pipe type {pipe.type.name}.")
+
         self.R_fp = 0.0
-        self.m_flow_pipe = self.calc_mass_flow_pipe(self.m_flow_borehole, config)
-        self.flow_config = config
+        self.m_flow_pipe = self.calc_mass_flow_pipe(self.m_flow_borehole)
         self.n_pipes = 2
 
         self.init_bhr_borehole()
@@ -48,14 +56,9 @@ class DoubleUTube(BoreholeHeatExchanger):
         r_out = sqrt((fluid_area + pipe_area) / TWO_PI)
         self._sts_solver = RadialShortTimeSolver(self, 2 * pipe.r_out, r_out - r_in, fluid_area)
 
-    @staticmethod
-    def calc_mass_flow_pipe(m_flow_borehole: float, config: DoubleUTubeConnType | None = None) -> float:
-        if config == DoubleUTubeConnType.SERIES or config is None:
-            return m_flow_borehole
-        elif config == DoubleUTubeConnType.PARALLEL:
-            return m_flow_borehole / 2.0
-        else:
-            raise ValueError(f"Invalid flow configuration: {config!s}")
+    def calc_mass_flow_pipe(self, m_flow_borehole: float) -> float:
+        """Return the flow in one U-tube for this exchanger's connection."""
+        return m_flow_borehole / 2.0 if self.flow_config == DoubleUTubeConnType.PARALLEL else m_flow_borehole
 
     def _film_resistance(self) -> float:
         # The four physical legs transfer heat through parallel fluid films. BHResist gives one leg's film at half the
@@ -99,7 +102,7 @@ class DoubleUTube(BoreholeHeatExchanger):
     def calc_pressure_loss(self, mass_flow_rate: float, temperature: float) -> float:
         """Use BHResist for each U-tube path and honor the series/parallel connection."""
         bhr_borehole = cast(BHRDoubleUTube, self.bhr_borehole._bh)
-        pipe_flow = self.calc_mass_flow_pipe(mass_flow_rate, self.flow_config)
+        pipe_flow = self.calc_mass_flow_pipe(mass_flow_rate)
         pressure_loss = bhr_borehole.pressure_loss(pipe_flow, temperature)
         if self.flow_config == DoubleUTubeConnType.SERIES:
             pressure_loss *= 2.0

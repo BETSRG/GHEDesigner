@@ -6,6 +6,7 @@ from bhr.single_u_borehole import SingleUBorehole as BHRSingleUBorehole
 from pygfunction.boreholes import Borehole
 
 from ghedesigner.constants import TWO_PI
+from ghedesigner.enums import BHType
 from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
 from ghedesigner.ghe.boreholes.radial_short_time_solver import RadialShortTimeSolver
 from ghedesigner.ghe.pipe import Pipe
@@ -28,6 +29,8 @@ class SingleUTube(BoreholeHeatExchanger):
         # Ensure r_in and r_out are floats rather than list[float]
         if not isinstance(pipe.r_out, float) or not isinstance(pipe.r_in, float):
             raise TypeError("pipe r_in and r_out must be floats")
+        if pipe.type != BHType.SINGLEUTUBE:
+            raise ValueError(f"SingleUTube requires a single-U pipe, got {pipe.type.name}.")
 
         self.init_bhr_borehole()
 
