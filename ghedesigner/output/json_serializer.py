@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 
 from ghedesigner.enums import TimestepType
-from ghedesigner.ghe.boreholes.base import GHEDesignerBoreholeBase
+from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
 from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.ground_heat_exchangers import GHE
 from ghedesigner.output.converters import hours_to_month, monthly_temperature_summary
@@ -18,14 +18,14 @@ class JsonSerializer:
     @staticmethod
     def system_properties(ghe: GHE, *, equivalent: bool = False) -> dict[str, Any]:
         """Describe the physical borefield or its equivalent single-U-tube model for IDF export."""
-        bhe = ghe.bhe_eq if equivalent else ghe.bhe
+        bhe = ghe.bhe.to_single() if equivalent else ghe.bhe
         # pipe geometry + reynolds
         if isinstance(bhe.pipe.r_out, float):
             pipe_geometry = {
                 "pipe_outer_diameter": unit(bhe.pipe.r_out * 2.0, "m"),
                 "pipe_inner_diameter": unit(bhe.pipe.r_in * 2.0, "m"),
             }
-            reynolds = GHEDesignerBoreholeBase.compute_reynolds(bhe.u_tube_mass_flow_rate(), bhe.pipe.r_in, bhe.fluid)
+            reynolds = BoreholeHeatExchanger.compute_reynolds(bhe.u_tube_mass_flow_rate(), bhe.pipe.r_in, bhe.fluid)
         else:
             pipe_geometry = {
                 "inner_pipe_inner_diameter": unit(bhe.pipe.r_in[0] * 2.0, "m"),

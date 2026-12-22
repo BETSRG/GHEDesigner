@@ -1,13 +1,39 @@
-from math import isfinite
+from dataclasses import FrozenInstanceError
+from math import isfinite, log, pi
+from unittest.mock import Mock, patch
 
 import pytest
 
 from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.boreholes.core import Borehole
-from ghedesigner.ghe.boreholes.multi_u_borehole import MultipleUTube
+from ghedesigner.ghe.boreholes.double_u_borehole import DoubleUTube
+from ghedesigner.ghe.boreholes.equivalent_single_u_tube import EquivalentSingleUTube
+from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 from ghedesigner.tests.test_base_case import GHEBaseTest
+
+
+def test_equivalent_geometry_is_fixed():
+    fluid_area = 2 * pi * 0.015**2
+    pipe_area = 2 * pi * 0.020**2 - fluid_area
+    geometry = EquivalentSingleUTube.from_volumes(0.070, fluid_area, pipe_area)
+    assert geometry.r_in == pytest.approx(0.015)
+    assert geometry.r_out == pytest.approx(0.020)
+    assert geometry.borehole_radius == pytest.approx(0.070)
+    assert geometry.shank_spacing == pytest.approx(0.020)
+    for name in ("r_in", "r_out", "borehole_radius", "shank_spacing"):
+        with pytest.raises(FrozenInstanceError):
+            setattr(geometry, name, 0.0)
+
+
+def test_failed_grout_trial_does_not_rebuild_discarded_model():
+    tube = Mock(spec=SingleUTube)
+    tube.grout = Grout(1.0, 3901000)
+    tube.calc_effective_borehole_resistance.side_effect = ValueError("Invalid trial")
+    with pytest.raises(ValueError, match="Invalid trial"):
+        EquivalentSingleUTube._fit_grout(tube, target_resistance=0.1)
+    tube.init_bhr_borehole.assert_called_once_with()
 
 
 class TestEquivalentPipes(GHEBaseTest):
@@ -65,7 +91,10 @@ class TestEquivalentPipes(GHEBaseTest):
         self.log(f"Pipe volume per meter (m^2): {v_pipe:0.8f}")
         self.log("\n")
 
-        single_u_tube = coaxial.to_single()
+        model = coaxial.bhr_borehole
+        with patch.object(model, "calc_pipe_cond_resist", wraps=model.calc_pipe_cond_resist) as pipe_resistance:
+            single_u_tube = coaxial.to_single()
+        pipe_resistance.assert_called_once_with()
 
         val = "Single U-tube equivalent parameters"
         self.log("\n" + val + "\n" + len(val) * "-")
@@ -133,8 +162,7 @@ class TestEquivalentPipes(GHEBaseTest):
         # Define a borehole
         borehole = Borehole(borehole_height=h, burial_depth=d, borehole_radius=dia / 2.0)
 
-        # Double U-tube defaults to parallel
-        double_u_tube = MultipleUTube(m_flow_borehole, fluid, borehole, pipe, grout, soil)
+        double_u_tube = DoubleUTube(m_flow_borehole, fluid, borehole, pipe, grout, soil)
 
         val = "Intermediate variables"
         self.log(val + "\n" + len(val) * "-")
@@ -167,18 +195,28 @@ class TestEquivalentPipes(GHEBaseTest):
 
         for grout_k in (4.0, 5.0):
             with self.subTest(grout_k=grout_k):
-                source = MultipleUTube(m_flow_borehole, fluid, borehole, pipe, Grout(grout_k, rho_cp_g), soil)
+                source = DoubleUTube(m_flow_borehole, fluid, borehole, pipe, Grout(grout_k, rho_cp_g), soil)
                 equivalent = source.to_single()
                 # Rebuild from the fitted materials and check both resistance targets.
                 equivalent.init_bhr_borehole()
-                fitted_rb = equivalent.bhr_borehole.calc_bh_resist(equivalent.m_flow_borehole, equivalent.init_temp)
+                fitted_rb = equivalent.calc_effective_borehole_resistance()
                 self.assertAlmostEqual(fitted_rb, source.calc_effective_borehole_resistance(), delta=1e-6)
                 self.assertAlmostEqual(equivalent.calc_fluid_pipe_resistance(), source.R_fp, delta=1e-6)
                 self.assertGreater(equivalent.grout.k, 7.0)
                 self.assertEqual(source.grout.k, grout_k)
-                _, g = equivalent.calc_sts_g_functions()
-                self.assertTrue(all(isfinite(value) for value in g))
+                response = source.compute_sts_response(final_time=3600)
+                self.assertAlmostEqual(response.lntts[-1], log(3600 / response.t_s))
+                self.assertTrue(all(isfinite(value) for value in response.g))
 
-        source = MultipleUTube(m_flow_borehole, fluid, borehole, pipe, Grout(6.0, rho_cp_g), soil)
-        with pytest.raises(ValueError, match="Cannot bracket the equivalent grout conductivity"):
+        source = DoubleUTube(m_flow_borehole, fluid, borehole, pipe, Grout(6.0, rho_cp_g), soil)
+        original_model = source.bhr_borehole
+        with pytest.raises(
+            ValueError, match=r"Cannot bracket the equivalent grout conductivity.*source grout conductivity 6 "
+        ):
             source.to_single()
+        self.assertIs(source.bhr_borehole, original_model)
+        self.assertEqual(source.grout.k, 6.0)
+        self.assertEqual(source.pipe.k, k_p)
+        response = source.compute_sts_response(final_time=3600)
+        self.assertTrue(all(isfinite(value) for value in response.g))
+        self.assertTrue(all(isfinite(value) for value in response.g_bhw))

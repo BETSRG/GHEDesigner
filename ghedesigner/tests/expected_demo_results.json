@@ -10,7 +10,7 @@
     "number_of_boreholes": 340
   },
   "Network_Sizing_3GHE_6HP_RowWise": {
-    "active_borehole_length": 29641.9922,
+    "active_borehole_length": 29670.9961,
     "number_of_boreholes": 297
   },
   "Network_Sizing_4GHE_10HP_BUPCRS": {
@@ -18,7 +18,7 @@
     "number_of_boreholes": 333
   },
   "Network_Sizing_4GHE_10HP_RowWise": {
-    "active_borehole_length": 55312.4756,
+    "active_borehole_length": 55366.6504,
     "number_of_boreholes": 317
   },
   "find_design_bi_rectangle_constrained_single_u_tube": {
@@ -34,7 +34,7 @@
     "number_of_boreholes": 72
   },
   "find_design_bi_rectangle_double_u_tube_series": {
-    "active_borehole_length": 127.778537,
+    "active_borehole_length": 127.569891,
     "number_of_boreholes": 77
   },
   "find_design_bi_rectangle_single_u_tube": {
@@ -42,15 +42,15 @@
     "number_of_boreholes": 88
   },
   "find_design_bi_zoned_rectangle_single_u_tube": {
-    "active_borehole_length": 134.8683054998697,
+    "active_borehole_length": 134.972612,
     "number_of_boreholes": 68
   },
   "find_design_near_square_coaxial": {
-    "active_borehole_length": 125.101019,
+    "active_borehole_length": 129.534731,
     "number_of_boreholes": 144
   },
   "find_design_near_square_double_u_tube": {
-    "active_borehole_length": 130.268937,
+    "active_borehole_length": 130.191424,
     "number_of_boreholes": 144
   },
   "find_design_near_square_single_u_tube": {
@@ -58,11 +58,11 @@
     "number_of_boreholes": 156
   },
   "find_design_rectangle_coaxial": {
-    "active_borehole_length": 96.376117,
-    "number_of_boreholes": 99
+    "active_borehole_length": 90.344037,
+    "number_of_boreholes": 110
   },
   "find_design_rectangle_double_u_tube": {
-    "active_borehole_length": 132.113243,
+    "active_borehole_length": 132.046065,
     "number_of_boreholes": 77
   },
   "find_design_rectangle_single_u_tube": {
@@ -92,11 +92,11 @@
     }
   ],
   "input_bldg0000056_odd_loads": {
-    "active_borehole_length": 77.13374677014814,
+    "active_borehole_length": 76.999797,
     "number_of_boreholes": 2
   },
   "issue_97_interp_out_of_range": {
-    "active_borehole_length": 163.357136,
+    "active_borehole_length": 160.286997,
     "number_of_boreholes": 180
   },
   "pre_designed_manual": {

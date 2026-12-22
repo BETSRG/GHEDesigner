@@ -5,6 +5,7 @@ import math
 import time
 import warnings
 from abc import ABC, abstractmethod
+from copy import deepcopy
 from importlib import resources
 from itertools import product
 from math import cos, isclose, sin
@@ -852,6 +853,20 @@ class SourceSinkHeatExchanger(BaseSimComp):
             self.t_out[idx_timestep - 1] = x_vector[self.downstream_index]
 
 
+def _district_ghe_manager(ghe_data: dict, soil_data: dict, fluid: Fluid) -> GroundHeatExchanger:
+    manager = GroundHeatExchanger.init_from_dictionary(
+        ghe_data,
+        {
+            "fluid_type": fluid.name,
+            "concentration_percent": fluid.concentration_percent,
+            "property_evaluation_temperature_c": fluid.temperature,
+        },
+        soil_inputs=soil_data,
+    )
+    manager.ghe_setup(ghe_data)
+    return manager
+
+
 class GHX(BaseSimComp):
     MATRIX_ROWS = 4
 
@@ -867,6 +882,8 @@ class GHX(BaseSimComp):
         time_step_params: tuple[float, bool],
         sizing_end_month=240,
         load_method: str = "hourly",
+        *,
+        prepared_manager: GroundHeatExchanger | None = None,
     ):
         super().__init__()
         self.name: str = ghe_id
@@ -883,16 +900,7 @@ class GHX(BaseSimComp):
         self.time_differences = np.diff(time_array)
         self.base_dt_sec, self.constant_time_step = time_step_params
 
-        self.ghe_manager = GroundHeatExchanger.init_from_dictionary(
-            ghe_data,
-            {
-                "fluid_type": fluid.name,
-                "concentration_percent": fluid.concentration_percent,
-                "property_evaluation_temperature_c": fluid.temperature,
-            },
-            soil_inputs=soil_data,
-        )
-        self.ghe_manager.ghe_setup(ghe_data)
+        self.ghe_manager = prepared_manager or _district_ghe_manager(ghe_data, soil_data, fluid)
         # The system applies the field's flag to the district design; each field search explores sizes freely.
         self.continue_if_design_unmet = self.ghe_manager.continue_if_design_unmet
         self.ghe_manager.continue_if_design_unmet = True
@@ -901,7 +909,6 @@ class GHX(BaseSimComp):
         self.bh_type = self.ghe_manager.pipe.type
         self.split_ratio: float = 0.1
 
-        self.two_pi_k_recip = 1.0 / (TWO_PI * self.ghe_manager.soil.k)
         self.time_array = time_array
 
         self.num_timesteps = num_timesteps
@@ -919,7 +926,6 @@ class GHX(BaseSimComp):
         self.cp = self.ghe_manager.fluid.cp
         self.tg = self.ghe_manager.soil.ugt
 
-        self.b = None
         self.g = None
         self.ts = None
         self.nbh: int = 0
@@ -949,8 +955,11 @@ class GHX(BaseSimComp):
             self.base_max_eft = self.ghe_manager.max_eft
             self.base_min_eft = self.ghe_manager.min_eft
         else:
-            self.ghe_designed = True
-            self.ghe_manager.initialize_pre_designed_ghe()
+            if self.ghe_manager.current_ghe is None:
+                self.design_new_ghe()
+            else:
+                self.ghe_designed = True
+                self.borefield_coordinates = self.ghe_manager.pre_designed_locations
             self.update_ghe_parameters()
 
         self.mass_flow_ghe = 0.0
@@ -1072,7 +1081,8 @@ class GHX(BaseSimComp):
             self.ghe_designed = True
             self.ghe_manager.pre_designed_height = self.ghe_manager.max_height
             self.is_bypassed = False
-            self.borefield_coordinates = new_coordinates
+            # Copy the layout so later edits to the caller's list cannot change the reported or rebuilt field.
+            self.borefield_coordinates = deepcopy(new_coordinates)
             self.ghe_manager.pre_designed_locations = self.borefield_coordinates
             self.ghe_manager.initialize_pre_designed_ghe()
 
@@ -1088,13 +1098,21 @@ class GHX(BaseSimComp):
 
     def update_ghe_design_height(self, new_height):
         if self.is_bypassed:
-            pass
-        else:
-            self.ghe_manager.pre_designed_height = new_height
-            self.ghe_manager.initialize_pre_designed_ghe()
+            return
+        field = self.ghe_manager.current_ghe
+        # The physical length can change before the manager rebuilds the long-time curve.
+        if (
+            field is not None
+            and new_height == self.ghe_manager.pre_designed_height == field.bhe.borehole.H
+            and new_height in field.gFunction.g_lts
+        ):
+            return
+        self.ghe_manager.pre_designed_height = new_height
+        self.ghe_manager.initialize_pre_designed_ghe()
 
     def update_ghe_parameters(self):
-        if not self.ghe_designed and not self.is_bypassed:
+        """Initialize district history and parameters using the field's computed response."""
+        if not self.is_bypassed and not self.ghe_designed:
             raise ValueError("A GHE must be either pre-provided or designed before the parameters can be updated.")
         self.history_terms, self.total_values_ghe, self.q_ghe = (
             np.full(self.num_timesteps + 1, self.ghe_manager.soil.ugt, dtype=float),
@@ -1104,14 +1122,12 @@ class GHX(BaseSimComp):
         if self.is_bypassed:
             return
         ghe_object = self.ghe_manager.current_ghe
-        self.b = ghe_object.b_spacing
         self.height = ghe_object.bhe.borehole.H
         self.nbh = ghe_object.nbh
 
-        b_over_h = self.b / self.height
-        ghe_object.bhe_eq.calc_sts_g_functions()
-        self.g, _ = ghe_object.grab_g_function(b_over_h)
-        self.ts = ghe_object.bhe_eq.t_s
+        self.two_pi_k_recip = 1.0 / (TWO_PI * ghe_object.bhe.soil.k)
+        self.g, _ = ghe_object.grab_g_function()
+        self.ts = ghe_object.sts_response.t_s
         self.bh_effective_resist = ghe_object.bhe.calc_effective_borehole_resistance()
         self.dq = np.zeros(self.num_timesteps, dtype=float)
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
@@ -1901,6 +1917,8 @@ class GHEHPSystem:
             raise ValueError("horizontal_segments must be a positive integer.")
 
         self.hybrid_load_data: dict[str, dict[str, list[float]]] = {}
+        reference_id = None
+        reference_manager = None
 
         if self.load_method in ("hourly", "load_aggregation_hourly"):
             self.time_array = np.arange(self.sim_years * HOURS_IN_YEAR + 1, dtype=float)
@@ -1909,7 +1927,14 @@ class GHEHPSystem:
             processor = ProcessLoads()
             processor.read_data_from_json_file(json_data)
             processor.read_hp_load_from_json(json_data)
-            self.hybrid_load_data = processor.run_hybrid_pipeline()
+            # Hybrid loads set the district time grid before GHX components can be built.
+            # A fixed reference field can already be initialized and reused by its GHX.
+            reference_id = processor.reference_ghe_name
+            reference_field = None
+            if "fixed_borefield" in ghe_data[reference_id]:
+                reference_manager = _district_ghe_manager(ghe_data[reference_id], soil_data, self.fluid)
+                reference_field = reference_manager.initialize_pre_designed_ghe()
+            self.hybrid_load_data = processor.run_hybrid_pipeline(reference_field)
 
             first_bldg = next(iter(self.hybrid_load_data))
             self.time_array = (np.array(self.hybrid_load_data[first_bldg]["time"], dtype=float)).flatten()
@@ -1971,6 +1996,7 @@ class GHEHPSystem:
                     self.time_array,
                     self.time_step_params,
                     load_method=self.load_method,
+                    prepared_manager=reference_manager if ghx_id == reference_id else None,
                 )
                 self.cp = this_ghx.cp
                 ground_heat_exchangers.append(this_ghx)
@@ -2271,7 +2297,6 @@ class GHEHPSystem:
             self.size_ground_heat_exchangers()
         else:
             for ghe in self.ground_heat_exchangers:
-                ghe.design_new_ghe()
                 ghe.update_ghe_parameters()
             self.solve_system()
         print("Number of simulations completed: ", self.number_of_simulations)
@@ -2281,7 +2306,8 @@ class GHEHPSystem:
         return max((excess for excess in excesses if excess is not None), default=0.0)
 
     def append_new_coordinates(self, iteration_name: str) -> None:
-        coordinates = {ghe.name: ghe.borefield_coordinates for ghe in self.ground_heat_exchangers}
+        # Each entry records the layouts at this iteration, so it must not follow later changes.
+        coordinates = {ghe.name: deepcopy(ghe.borefield_coordinates) for ghe in self.ground_heat_exchangers}
         # The network reserves the "__" prefix for IDs, so this fallback cannot collide with a field.
         label = "__iteration_name" if "name" in coordinates else "name"
         self.coordinate_locations[len(self.coordinate_locations)] = {label: iteration_name, **coordinates}
@@ -2362,9 +2388,7 @@ class GHEHPSystem:
                     ghe.ghe_manager.get_design_area() * BOREHOLES_PER_SQUARE_METER * ghe.ghe_manager.max_height
                 )
         for ghe in self.ground_heat_exchangers:
-            if not ghe.ghe_manager.is_sizable:
-                ghe.design_new_ghe()
-            else:
+            if ghe.ghe_manager.is_sizable:
                 ghe.update_ghe_design_coordinate([[0.0, 0.0]])
             ghe.update_ghe_parameters()
         self.guess_idx = -1

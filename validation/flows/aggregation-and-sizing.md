@@ -18,7 +18,7 @@ Each pair uses the same geometry, loads and 8,760 hourly intervals. The direct m
 
 - **One field.** The hand-calculated ground loads are +3,000, −4,000, −1,000 and 0 W, repeated for the year. The independent borefield calculation convolves changes in W/m with the field's unit-step ground response, then applies the borehole resistance to the current load. It matches every circulating hour of the direct solution within 1e-9 °C. The aggregated solution also matches over its initial nine one-hour bins. At the first restart after an idle hour, both methods give a mean borefield fluid temperature of 19.228441 °C. At the final solve the bins contain −39.42 MJ/m, equal to the signed integral of the completed intervals.
 - **Temperature-dependent heat pump.** The one-building demo uses an inlet-temperature performance map. The check recalculates compressor power from each solved inlet temperature and commanded mass flow from the preceding inlet temperature and the capacity curve. Aggregation changed annual electricity by −0.037 kWh.
-- **Horizontal pipes.** The Baltimore horizontal-pipe loads are set to zero in the last hour of every day. Each branch must balance advected heat, ground exchange and the change in fluid storage through shutdown and restart. Maximum branch imbalance was 2.27e-9 W across both methods. The fixed-COP cases reproduced the same annual electricity at the CSV precision.
+- **Horizontal pipes.** The Baltimore horizontal-pipe loads are set to zero in the last hour of every day. Each branch must balance advected heat, ground exchange and the change in fluid storage through shutdown and restart. Maximum branch imbalance was 2.21e-9 W across both methods. The fixed-COP cases reproduced the same annual electricity at the CSV precision.
 
 For these inputs, the comparison permits a peak building temperature difference of 0.5 °C and a relative electricity difference of 0.1% for the performance-map case. The separate conservation checks use 1e-9 kg/s at each node and 1e-5 W at each branch.
 
@@ -28,10 +28,10 @@ The row-wise case uses the three-field demo over one year with the middle field 
 
 | Sizing case                                        | Hybrid intervals | Boreholes | Total drilling (m) | Margin to closest building EFT limit (°C) | Electricity over the run (kWh) |
 | -------------------------------------------------- | ---------------: | --------: | -----------------: | ----------------------------------------: | -----------------------------: |
-| One fixed field, two row-wise fields               |              149 |       162 |         15,487.500 |                                  0.004094 |                    497,958.854 |
-| Three sizable fields, BUPCRS with borehole removal |              514 |       340 |        32,007.8125 |                                  0.009078 |                  9,835,011.457 |
+| One fixed field, two row-wise fields               |              149 |       162 |         15,498.633 |                                  0.004589 |                    497,958.690 |
+| Three sizable fields, BUPCRS with borehole removal |              514 |       340 |        32,007.8125 |                                  0.003542 |                  9,835,019.560 |
 
-The checks count the exported coordinates, sum the individual drilled lengths, check field-height bounds and recompute the largest EFT excess from the building inlets. They compare those values with the final search row. A fresh network then runs the selected coordinates and heights on the original time grid. Both time-series reports reproduce within 0.000102 in the reported units, allowing one digit at the CSV precision. The 20-year electricity integral differs from the full-precision solver total by 9.12 Wh.
+The checks count the exported coordinates, sum the individual drilled lengths, check field-height bounds and recompute the largest EFT excess from the building inlets. They compare those values with the final search row. A fresh network then runs the selected coordinates and heights on the original time grid. Both time-series reports reproduce within 0.000102 in the reported units, allowing one digit at the CSV precision. The 20-year electricity integral differs from the full-precision solver total by 33.6 Wh.
 
 ## 3. Reconcile the parametric study reports
 
@@ -39,10 +39,10 @@ The two shipped BUPCRS studies vary grout conductivity, paired pipe diameters an
 
 | Study         | Cases checked | Selected case (one-based) | Boreholes | Drilling (m) | Closest EFT margin (°C) | Electricity (MWh) |
 | ------------- | ------------: | ------------------------: | --------: | -----------: | ----------------------: | ----------------: |
-| Enumerated    |             2 |                         2 |       142 |   12,383.398 |                0.017403 |        494.187054 |
-| Combinatorial |             8 |                         8 |       142 |   12,383.398 |                0.017403 |        494.187054 |
+| Enumerated    |             2 |                         2 |       142 |   12,383.398 |                0.001546 |        494.187884 |
+| Combinatorial |             8 |                         8 |       142 |   12,383.398 |                0.001546 |        494.187884 |
 
-Both studies selected the original station order, grout conductivity of 2.8 W/(m·K) and pipe inner/outer diameters of 0.04/0.05 m. Across the ten simulations, the largest node mass imbalance was 7.11e-15 kg/s and the largest branch heat imbalance was 3.01e-9 W. Integrating the rounded time-series CSV differed from the solver's full-precision electricity by at most 14.2 Wh. All summary rows agreed at the study CSV's two-decimal precision, and both exported winners matched their candidate reports.
+Both studies selected the original station order, grout conductivity of 2.8 W/(m·K) and pipe inner/outer diameters of 0.04/0.05 m. Across the ten simulations, the largest node mass imbalance was 7.11e-15 kg/s and the largest branch heat imbalance was 1.89e-9 W. Integrating the rounded time-series CSV differed from the solver's full-precision electricity by at most 16.7 Wh. All summary rows agreed at the study CSV's two-decimal precision, and both exported winners matched their candidate reports.
 
 ## 4. Compare hybrid and hourly pumping electricity
 
@@ -50,12 +50,12 @@ Each hourly replay uses the coordinates, heights, pump settings and hourly sourc
 
 | Selected design                        | Time grid               | Building pumps (kWh) | Field pumps (kWh) | Distribution pump (kWh) | Total pumping (kWh) |
 | -------------------------------------- | ----------------------- | -------------------: | ----------------: | ----------------------: | ------------------: |
-| Mixed row-wise, 162 boreholes          | Hybrid, 149 intervals   |            4,604.164 |        23,658.718 |                  18.952 |          28,281.834 |
-| Same geometry                          | Hourly, 8,760 intervals |            4,725.395 |        21,907.477 |                  34.962 |          26,667.834 |
-| Both parametric winners, 142 boreholes | Hybrid, 151 intervals   |            4,609.962 |        19,881.002 |                  19.087 |          24,510.051 |
-| Same geometry                          | Hourly, 8,760 intervals |            4,728.971 |        19,126.215 |                  35.022 |          23,890.208 |
+| Mixed row-wise, 162 boreholes          | Hybrid, 149 intervals   |            4,604.140 |        23,658.600 |                  18.952 |          28,281.691 |
+| Same geometry                          | Hourly, 8,760 intervals |            4,725.377 |        21,907.408 |                  34.962 |          26,667.747 |
+| Both parametric winners, 142 boreholes | Hybrid, 151 intervals   |            4,610.122 |        19,881.640 |                  19.089 |          24,510.851 |
+| Same geometry                          | Hourly, 8,760 intervals |            4,729.160 |        19,126.672 |                  35.028 |          23,890.859 |
 
-Hybrid pumping electricity exceeded the hourly result by **1,614.000 kWh (6.05%)** for the row-wise design and **619.843 kWh (2.59%)** for the study winner. In both cases field pumps account for the increase, while building and distribution pumps consume less on the hybrid grid. Preserving delivered heating and cooling energy over an interval does not preserve pump energy. These local field pumps apply a minimum circulation rate, and above that minimum their electrical power varies with the cube of flow. Use an hourly replay of the selected geometry when comparing annual pumping costs. The 20-year BUPCRS check above used the original hybrid grid for both sizing and replay.
+Hybrid pumping electricity exceeded the hourly result by **1,613.944 kWh (6.05%)** for the row-wise design and **619.992 kWh (2.60%)** for the study winner. In both cases field pumps account for the increase, while building and distribution pumps consume less on the hybrid grid. Preserving delivered heating and cooling energy over an interval does not preserve pump energy. These local field pumps apply a minimum circulation rate, and above that minimum their electrical power varies with the cube of flow. Use an hourly replay of the selected geometry when comparing annual pumping costs. The 20-year BUPCRS check above used the original hybrid grid for both sizing and replay.
 
 ## 5. Isolate the effect of U-tube diameter
 

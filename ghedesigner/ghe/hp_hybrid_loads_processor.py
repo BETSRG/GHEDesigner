@@ -6,6 +6,7 @@ import pandas as pd
 from ghedesigner.enums import BHType
 from ghedesigner.ghe.boreholes.core import Borehole
 from ghedesigner.ghe.boreholes.factory import get_bhe_object
+from ghedesigner.ghe.ground_heat_exchangers import GHE
 from ghedesigner.ghe.ground_loads import HybridLoad
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
@@ -81,11 +82,11 @@ class Zone:
 
         return self.q_rej, self.q_ext
 
-    def generate_hybrid_loads(self, bhe, radial_numerical, start_month, end_month):
+    def generate_hybrid_loads(self, bhe, sts_response, start_month, end_month):
         ext_obj = HybridLoad(
             raw_loads=self.q_ext[1:],
             bhe=bhe,
-            radial_numerical=radial_numerical,
+            sts_response=sts_response,
             start_month=start_month,
             end_month=end_month,
             peaks_every_year=False,
@@ -94,7 +95,7 @@ class Zone:
         rej_obj = HybridLoad(
             raw_loads=-self.q_rej[1:],
             bhe=bhe,
-            radial_numerical=radial_numerical,
+            sts_response=sts_response,
             start_month=start_month,
             end_month=end_month,
             peaks_every_year=False,
@@ -168,7 +169,7 @@ class ProcessLoads:
         self.hp_data = None
 
         self.bhe = None
-        self.bhe_eq = None
+        self.sts_response = None
 
         self.mass_flow_rate = None
         self.mass_flow_borehole = None
@@ -183,12 +184,12 @@ class ProcessLoads:
         # Extract input values
         fluid_data = json_data["fluid"]
         network_data = json_data["network"]
-        reference_ghe_name = next(
+        self.reference_ghe_name = next(
             station["component_id"]
             for station in network_data["stations"]
             if station["component_id"] in json_data["ground_heat_exchangers"]
         )
-        ghe_data = json_data["ground_heat_exchangers"][reference_ghe_name]
+        ghe_data = json_data["ground_heat_exchangers"][self.reference_ghe_name]
         soil_data = json_data["soil"]
         grout_data = ghe_data["grout"]
         pipe_data = ghe_data["pipe"]
@@ -317,16 +318,15 @@ class ProcessLoads:
             self.soil,
         )
 
-        self.bhe_eq = self.bhe.to_single()
-        self.bhe_eq.calc_sts_g_functions()
+        self.sts_response = self.bhe.compute_sts_response()
 
     def generate_hybrid_ground_loads(self):
         for zone in self.zones:
             zone.q_clg, zone.q_htg = zone.initialize_load_arrays(self.n_years)
             zone.q_rej, zone.q_ext = zone.convert_hp_loads_to_ground_loads()
             zone.generate_hybrid_loads(
-                bhe=self.bhe_eq,
-                radial_numerical=self.bhe_eq,
+                bhe=self.bhe,
+                sts_response=self.sts_response,
                 start_month=self.start_month,
                 end_month=self.end_month,
             )
@@ -401,8 +401,13 @@ class ProcessLoads:
 
         step_df.to_csv(output_file, index=False)
 
-    def run_hybrid_pipeline(self):
-        self.prepare_bhe_for_hybrid()
+    def run_hybrid_pipeline(self, reference_field: GHE | None = None):
+        if reference_field is None:
+            self.prepare_bhe_for_hybrid()
+        else:
+            self.bhe = reference_field.bhe
+            self.mass_flow_borehole = self.bhe.m_flow_borehole
+            self.sts_response = reference_field.sts_response
         self.generate_hybrid_ground_loads()
         self.generate_common_timegrid()
         self.map_all_zones()

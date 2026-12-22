@@ -58,22 +58,10 @@ class TestGHE(GHEBaseTest):
         # Thermal properties
         # ------------------
         # Pipe
-        self.pipe_s = Pipe.init_single_u_tube(
-            conductivity=k_p,
-            rho_cp=rho_cp_p,
-            inner_diameter=d_in,
-            outer_diameter=d_out,
-            shank_spacing=s,
-            roughness=epsilon,
-        )
-        self.pipe_d = Pipe.init_double_u_tube_series(
-            conductivity=k_p,
-            rho_cp=rho_cp_p,
-            inner_diameter=d_in,
-            outer_diameter=d_out,
-            shank_spacing=s,
-            roughness=epsilon,
-        )
+        u_tube_parameters = (k_p, rho_cp_p, d_in, d_out, s, epsilon)
+        self.pipe_s = Pipe.init_single_u_tube(*u_tube_parameters)
+        self.pipe_parallel = Pipe.init_double_u_tube_parallel(*u_tube_parameters)
+        self.pipe_series = Pipe.init_double_u_tube_series(*u_tube_parameters)
         self.pipe_c = Pipe.init_coaxial(
             conductivity=k_p_c,
             rho_cp=rho_cp_p,
@@ -160,9 +148,9 @@ class TestGHE(GHEBaseTest):
         )
         ghe.simulate(TimestepType.HOURLY)
 
-        g, g_bhw = ghe.grab_g_function(self.B / self.H)
-        t1 = log(SEC_IN_HR / ghe.bhe_eq.t_s)
-        t2 = log(2 * SEC_IN_HR / ghe.bhe_eq.t_s)
+        g, g_bhw = ghe.grab_g_function()
+        t1 = log(SEC_IN_HR / ghe.sts_response.t_s)
+        t2 = log(2 * SEC_IN_HR / ghe.sts_response.t_s)
         scale = pulse_watts / (self.H * TWO_PI * self.soil.k)
         fluid_offset = pulse_watts * (
             ghe.bhe.calc_effective_borehole_resistance() / self.H - 1 / (2 * self.m_flow_borehole * self.fluid.cp)
@@ -232,7 +220,7 @@ class TestGHE(GHEBaseTest):
         self.assertEqual(156, ghe.nbh)
         self.assert_value_matches_any(
             ghe.bhe.borehole.H,
-            [127.8, 130.3500025949447],
+            [127.960436],
             delta=0.1,
             label="single-u sized borehole height",
         )
@@ -252,7 +240,7 @@ class TestGHE(GHEBaseTest):
             self.log_time,
             self.coordinates,
             self.fluid,
-            self.pipe_d,
+            self.pipe_parallel,
             self.grout,
             self.soil,
         )
@@ -264,7 +252,7 @@ class TestGHE(GHEBaseTest):
             BHType.DOUBLEUTUBEPARALLEL,
             self.fluid,
             borehole,
-            self.pipe_d,
+            self.pipe_parallel,
             self.grout,
             self.soil,
             g_function,
@@ -273,6 +261,9 @@ class TestGHE(GHEBaseTest):
             self.hourly_extraction_ground_loads,
         )
 
+        schedule = ghe.hybrid_load
+        self.assertIs(schedule.bhe, ghe.bhe)
+        self.assertIs(schedule.sts_response, ghe.sts_response)
         max_hp_eft, min_hp_eft = ghe.simulate(method=TimestepType.HYBRID)
 
         self.assert_value_matches_any(
@@ -285,10 +276,11 @@ class TestGHE(GHEBaseTest):
 
         ghe.size(TimestepType.HYBRID, self.max_height, self.min_height, self.max_eft, self.min_eft)
 
+        self.assertIs(ghe.hybrid_load, schedule)
         self.assertEqual(156, ghe.nbh)
         self.assert_value_matches_any(
             ghe.bhe.borehole.H,
-            [118.647766],
+            [118.877397],
             delta=0.1,
             label="double-u sized borehole height",
         )
@@ -298,7 +290,7 @@ class TestGHE(GHEBaseTest):
         loads = [0.002 * load for load in self.hourly_extraction_ground_loads]
         for bh_type, pipe in (
             (BHType.SINGLEUTUBE, self.pipe_s),
-            (BHType.DOUBLEUTUBESERIES, self.pipe_d),
+            (BHType.DOUBLEUTUBESERIES, self.pipe_series),
             (BHType.COAXIAL, self.pipe_c),
         ):
             with self.subTest(bh_type=bh_type):
@@ -336,10 +328,10 @@ class TestGHE(GHEBaseTest):
 
                 self.assertEqual(self.min_height, ghe.bhe.borehole.H)
                 # The IDF export reads the equivalent single U-tube's length.
-                self.assertEqual(self.min_height, ghe.bhe_eq.borehole.H)
-                reported = (list(ghe.hp_eft), list(ghe.dTb), ghe.bhe_eq.t_s)
+                self.assertEqual(self.min_height, ghe.bhe.to_single().borehole.H)
+                reported = (list(ghe.hp_eft), list(ghe.dTb), ghe.sts_response.t_s)
                 ghe.simulate(method=TimestepType.HYBRID)
-                self.assertEqual(reported, (list(ghe.hp_eft), list(ghe.dTb), ghe.bhe_eq.t_s))
+                self.assertEqual(reported, (list(ghe.hp_eft), list(ghe.dTb), ghe.sts_response.t_s))
 
     def test_coaxial_tube(self):
         # Define a borehole
@@ -379,20 +371,29 @@ class TestGHE(GHEBaseTest):
 
         max_hp_eft, min_hp_eft = ghe.simulate(method=TimestepType.HYBRID)
 
+        # The 110 mm coaxial pipe fits inside the drilled 140 mm borehole.
+        # Reference fluid and wall responses from the radial model at that radius.
+        fluid_g, wall_g = ghe.grab_g_function()
+        ts = self.H**2 / (9 * self.soil.alpha)
+        for hours, fluid, wall in ((120 / SEC_IN_HR, -1.511948, 0.000207), (66.6, 2.242630, 2.251905)):
+            log_time = log(hours * SEC_IN_HR / ts)
+            self.assertAlmostEqual(float(fluid_g(log_time)), fluid, delta=1e-5)
+            self.assertAlmostEqual(float(wall_g(log_time)), wall, delta=1e-5)
+
         self.assert_value_matches_any(
             max_hp_eft,
-            [37.1853, 37.458834751053544],
+            [37.711339],
             delta=0.1,
             label="coaxial max HP EFT",
         )
-        self.assertAlmostEqual(17.37, min_hp_eft, delta=0.1)
+        self.assertAlmostEqual(17.15, min_hp_eft, delta=0.1)
 
         ghe.size(TimestepType.HYBRID, self.max_height, self.min_height, self.max_eft, self.min_eft)
 
         self.assertEqual(156, ghe.nbh)
         self.assert_value_matches_any(
             ghe.bhe.borehole.H,
-            [116.309795],
+            [120.843011],
             delta=0.1,
             label="coaxial sized borehole height",
         )

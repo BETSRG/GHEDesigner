@@ -33,9 +33,9 @@ Each imbalance is the largest absolute residual over all nodes or branches and a
 | 1 field, 1 building, temperature-dependent COP             | 8,760 |                          0 |                   8.23e-8 |        23.576 |               1,669.794 |                     0.00180 |
 | 1 field, 1 building, source/sink heat exchanger            | 8,760 |                          0 |                  3.52e-11 |     2,063.236 |              42,337.258 |                       0.211 |
 | Same exchanger with specified loss and a main fitting      | 8,760 |                          0 |                  3.52e-11 |     3,774.261 |              44,048.282 |                       0.248 |
-| 3 fields, 6 buildings, one-pipe hybrid time grid           |   171 |                   3.55e-15 |                  3.75e-10 |     2,385.820 |             445,548.676 |                       0.800 |
-| 3 fields, 6 buildings, Baltimore two-pipe performance maps | 8,760 |                   3.91e-14 |                   3.42e-7 |     9,152.967 |             361,667.841 |                     0.00510 |
-| 3 fields, 6 buildings, one-pipe horizontal heat transfer   | 8,760 |                   3.55e-15 |                   1.92e-9 |     8,734.066 |             449,688.518 |                     0.00454 |
+| 3 fields, 6 buildings, one-pipe hybrid time grid           |   171 |                   1.78e-15 |                  6.98e-10 |     2,381.216 |             445,544.068 |                        3.25 |
+| 3 fields, 6 buildings, Baltimore two-pipe performance maps | 8,760 |                   3.91e-14 |                   2.20e-7 |     9,153.539 |             361,696.098 |                     0.00401 |
+| 3 fields, 6 buildings, one-pipe horizontal heat transfer   | 8,760 |                   3.55e-15 |                   1.99e-9 |     8,734.066 |             449,688.518 |                     0.00454 |
 
 ## Balance checks
 
@@ -50,7 +50,7 @@ Each imbalance is the largest absolute residual over all nodes or branches and a
 
 In the one-pipe design-point check, 1 kg/s flows through the exchanger and its parallel bypass is closed. The exchanger drops 20 kPa and the main drops 8 kPa. At a fluid density of 1,000 kg/m³, the volume flow is 0.001 m³/s. The pump therefore delivers 28 W of hydraulic power and draws 56 W at 50% efficiency. In the annual exchanger study, the case with a 20 kPa reference loss and a fitting loss coefficient of 2 uses 1,711.024 kWh more electricity than the case without those losses.
 
-In the Baltimore two-pipe case, each building pump supplies the governing heat pump's 25 kPa equipment loss plus the signed pressure rise between the supply and return taps. The check uses a minimum pump rise of zero and the network pump's wire-to-water efficiency. The building pumps consume 6,117.605 kWh and the field pumps consume 3,035.362 kWh, giving 9,152.967 kWh of pumping for the year.
+In the Baltimore two-pipe case, each building pump supplies the governing heat pump's 25 kPa equipment loss plus the signed pressure rise between the supply and return taps. The check uses a minimum pump rise of zero and the network pump's wire-to-water efficiency. The building pumps consume 6,117.864 kWh and the field pumps consume 3,035.675 kWh, giving 9,153.539 kWh of pumping for the year.
 
 In the low-flow check, water moves at 1 cm/s through a 100 m pipe with a 50 mm inside diameter. This gives a Reynolds number of 500, well within the laminar range. The test checks that the pressure falls by 12.8 Pa from inlet to outlet in either flow direction.
 

@@ -86,7 +86,7 @@ def _run_validated_input(input_file_path: Path, output_directory: Path, extra_pr
             if "fixed_borefield" in ghe_dict:
                 ghe.ghe_setup(ghe_dict)
                 field = ghe.initialize_pre_designed_ghe()
-                fluid_g, wall_g = field.grab_g_function(field.b_spacing / field.bhe.borehole.H)
+                fluid_g, wall_g = field.grab_g_function()
                 OutputManager.just_write_g_function(
                     ghe_output_directory,
                     fluid_g.x,

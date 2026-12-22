@@ -24,8 +24,11 @@ from ghedesigner.district_system import (
     timestep_params_generator,
 )
 from ghedesigner.enums import BHType, CentralLoopType, DesignGeomType, SimCompType
+from ghedesigner.ghe.boreholes.radial_short_time_solver import RadialShortTimeSolver, STSResponse
+from ghedesigner.ghe.ground_loads import HybridLoad
 from ghedesigner.ghe.horizontal_pipe_heat_exchange import calc_pipe_wall_resistance
 from ghedesigner.ghe.hp_hybrid_loads_processor import ProcessLoads, Zone, enforce_minimum_timestep
+from ghedesigner.ghe.manager import GroundHeatExchanger
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Soil
 from ghedesigner.network import BranchType, NetworkType
@@ -111,6 +114,83 @@ class TestDistrictSys(GHEBaseTest):
 
         assert ghx.aggregator.response_ages[0] == pytest.approx(2.0 * 3600.0)
         assert history_term == pytest.approx(-1.0)
+
+    def test_district_layout_ignores_later_edits_to_caller_coordinates(self):
+        system = GHEHPSystem(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+        ghx = system.ground_heat_exchangers[0]
+        layout = [[0.0, 0.0], [5.0, 0.0], [0.0, 5.0], [5.0, 5.0]]
+        coordinates = copy.deepcopy(layout)
+        ghx.update_ghe_design_coordinate(coordinates)
+        ghx.update_ghe_parameters()
+        system.append_new_coordinates("first")
+        height = ghx.ghe_manager.pre_designed_height
+        g_before = ghx.g(1.0)
+
+        for point in coordinates:
+            point[0] *= 2
+            point[1] *= 2
+
+        assert ghx.borefield_coordinates == ghx.ghe_manager.pre_designed_locations == layout
+        # A same-height update reuses the field, and a new height rebuilds it from the stored layout.
+        ghx.update_ghe_design_height(height)
+        ghx.update_ghe_parameters()
+        assert ghx.g(1.0) == g_before
+        ghx.update_ghe_design_height(height - 1.0)
+        ghx.update_ghe_parameters()
+        assert ghx.ghe_manager.current_ghe.b_spacing == pytest.approx(5.0)
+        assert ghx.borefield_coordinates == layout
+
+        # The recorded history keeps the layout of its iteration.
+        ghx.borefield_coordinates[1][0] = 7.0
+        assert system.coordinate_locations[0] == {"name": "first", ghx.name: layout}
+
+    def test_double_u_field_response_follows_design_height(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+        data = load_input_file(path)
+        field = data["ground_heat_exchangers"]["ghe1"]
+        field["pipe"]["arrangement"] = "double_u_tube_parallel"
+        with patch.object(
+            RadialShortTimeSolver, "solve", autospec=True, side_effect=RadialShortTimeSolver.solve
+        ) as solve:
+            system = GHEHPSystem(path, data)
+            trial = system.ground_heat_exchangers[0]
+            system.size_and_simulate()
+            solve.assert_called_once()
+            assert trial.borefield_coordinates == trial.ghe_manager.pre_designed_locations
+            initial_resistance = trial.bh_effective_resist
+
+            solve.reset_mock()
+            for _ in range(2):
+                trial.update_ghe_design_height(60.0)
+                trial.update_ghe_parameters()
+            solve.assert_called_once()
+
+        field["fixed_borefield"]["active_borehole_length_m"] = 60.0
+        fresh = GHEHPSystem(path, data).ground_heat_exchangers[0]
+        # The first hourly step uses the double U-tube's short-time response.
+        assert trial.bh_effective_resist != pytest.approx(initial_resistance)
+        assert trial.bh_effective_resist == pytest.approx(fresh.bh_effective_resist)
+        np.testing.assert_array_equal(trial.step_gfunction_evals, fresh.step_gfunction_evals)
+        np.testing.assert_array_equal(trial.c_n, fresh.c_n)
+
+    def test_district_height_update_repairs_stale_curve_or_manager_height(self):
+        path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
+        ghx = GHEHPSystem(path).ground_heat_exchangers[0]
+        manager = ghx.ghe_manager
+        field = manager.current_ghe
+        assert field is not None
+        assert set(field.gFunction.g_lts) == {100.0}
+
+        # The physical height and manager may already agree while the long-time curve is stale.
+        field.bhe.borehole.H = manager.pre_designed_height = 60.0
+        ghx.update_ghe_design_height(60.0)
+        ghx.update_ghe_parameters()
+        assert set(manager.current_ghe.gFunction.g_lts) == {60.0}
+        assert ghx.height == 60.0
+
+        manager.pre_designed_height = 100.0
+        ghx.update_ghe_design_height(60.0)
+        assert manager.pre_designed_height == 60.0
 
     def test_field_load_history_survives_shutdown_and_restarts_for_each_design(self):
         path = self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json"
@@ -1011,6 +1091,72 @@ class TestDistrictSys(GHEBaseTest):
         np.testing.assert_allclose(output["Network: Total Network Pump Power [W]"], expected, atol=5e-5)
         np.testing.assert_allclose(system.pump_power_loop, expected)
 
+    def test_hybrid_district_reuses_only_the_fixed_reference_field(self):
+        path = self.demos_path / "simulate_1_pipe_3_ghe_6_bldg_district_HOURLY.json"
+        data = load_input_file(path)
+        data["simulation_control"]["load_method"] = "hybrid"
+        fields = data["ground_heat_exchangers"]
+        fields["ghe1"]["pipe"]["arrangement"] = "double_u_tube_parallel"
+        data["ground_heat_exchangers"] = dict(reversed(list(fields.items())))
+
+        with (
+            patch.object(
+                RadialShortTimeSolver, "solve", autospec=True, side_effect=RadialShortTimeSolver.solve
+            ) as solve,
+            patch("ghedesigner.ghe.hp_hybrid_loads_processor.HybridLoad", wraps=HybridLoad) as loads,
+        ):
+            system = GHEHPSystem(path, data)
+            system.size_and_simulate()
+
+        assert solve.call_count == len(fields)
+        district_fields = {ghx.ID: ghx.ghe_manager.current_ghe for ghx in system.ground_heat_exchangers}
+        reference = district_fields["ghe1"]
+        assert loads.call_count == 2 * system.num_buildings
+        for call in loads.call_args_list:
+            assert call.kwargs["bhe"] is reference.bhe
+            assert call.kwargs["sts_response"] is reference.sts_response
+        for name, field in district_fields.items():
+            assert field.v_flow_borehole == pytest.approx(
+                fields[name]["design_volumetric_flow_rate_per_borehole_l_per_s"]
+            )
+            if name != "ghe1":
+                assert field.sts_response is not reference.sts_response
+
+    def test_hybrid_reference_reads_current_sts_before_simulation(self):
+        data = load_input_file(self.demos_path / "simulate_1_pipe_3_ghe_6_bldg_district_HOURLY.json")
+        data["simulation_control"]["load_method"] = "hybrid"
+        field = data["ground_heat_exchangers"]["ghe1"]
+        field["fixed_borefield"]["active_borehole_length_m"] = 135.0
+        manager = GroundHeatExchanger.init_from_dictionary(field, data["fluid"], data["soil"])
+        manager.ghe_setup(field)
+        trial = manager.initialize_pre_designed_ghe()
+        original = trial.sts_response
+
+        def hybrid_times(reference):
+            processor = ProcessLoads()
+            processor.read_data_from_json_file(data)
+            processor.read_hp_load_from_json(data)
+            loads = processor.run_hybrid_pipeline(reference)
+            return next(iter(loads.values()))["time"]
+
+        # The processor reads sts_response directly, before grab_g_function runs.
+        trial.bhe.borehole.H = 60.0
+        with patch.object(trial.bhe, "compute_sts_response", wraps=trial.bhe.compute_sts_response) as solve:
+            times = hybrid_times(trial)
+            current = trial.sts_response
+            assert current is not original
+            assert trial.sts_response is current
+            solve.assert_called_once()
+        with pytest.raises(AttributeError):
+            trial.sts_response = original
+
+        manager.pre_designed_height = 60.0
+        fresh = manager.initialize_pre_designed_ghe()
+        assert current.t_s == fresh.sts_response.t_s
+        np.testing.assert_array_equal(current.g, fresh.sts_response.g)
+        np.testing.assert_array_equal(current.g_bhw, fresh.sts_response.g_bhw)
+        np.testing.assert_array_equal(times, hybrid_times(fresh))
+
     def test_hybrid_reference_properties_follow_topology_not_ghe_key_order(self):
         source_path = self.demos_path / "Network_Sizing_3GHE_6HP_BUPCRS.json"
         original_data = load_input_file(source_path)
@@ -1040,6 +1186,21 @@ class TestDistrictSys(GHEBaseTest):
         assert processor.fluid.temperature == pytest.approx(data["fluid"]["property_evaluation_temperature_c"])
         assert processor.fluid.concentration_percent == pytest.approx(data["fluid"]["concentration_percent"])
 
+    def test_hybrid_extraction_and_rejection_use_physical_double_u_tube(self):
+        data = load_input_file(self.demos_path / "simulate_1_pipe_1_ghe_1_bldg_district.json")
+        data["ground_heat_exchangers"]["ghe1"]["pipe"]["arrangement"] = "double_u_tube_parallel"
+        processor = ProcessLoads()
+        processor.read_data_from_json_file(data)
+        processor.read_hp_load_from_json(data)
+        with patch("ghedesigner.ghe.hp_hybrid_loads_processor.HybridLoad", wraps=HybridLoad) as loads:
+            processor.run_hybrid_pipeline()
+
+        self.assertIsInstance(processor.sts_response, STSResponse)
+        self.assertEqual(loads.call_count, 2)
+        for call in loads.call_args_list:
+            self.assertIs(call.kwargs["bhe"], processor.bhe)
+            self.assertIs(call.kwargs["sts_response"], processor.sts_response)
+
     def test_hybrid_reference_preserves_pipe_arrangement_and_converts_borehole_flow(self):
         cases = [
             ("Network_Sizing_3GHE_6HP_BUPCRS.json", BHType.SINGLEUTUBE),
@@ -1047,13 +1208,6 @@ class TestDistrictSys(GHEBaseTest):
             ("find_design_rectangle_double_u_tube.json", BHType.DOUBLEUTUBEPARALLEL),
             ("find_design_rectangle_coaxial.json", BHType.COAXIAL),
         ]
-
-        class FakeBhe:
-            def to_single(self):
-                return self
-
-            def calc_sts_g_functions(self):
-                pass
 
         for pipe_demo, expected_type in cases:
             with self.subTest(pipe_demo=pipe_demo):
@@ -1068,7 +1222,7 @@ class TestDistrictSys(GHEBaseTest):
                 def fake_get_bhe_object(bhe_type, mass_flow_borehole, *_args):
                     captured["bhe_type"] = bhe_type
                     captured["mass_flow_borehole"] = mass_flow_borehole
-                    return FakeBhe()
+                    return Mock(spec=["compute_sts_response"])
 
                 processor = ProcessLoads()
                 with patch(

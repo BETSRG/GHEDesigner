@@ -4,6 +4,7 @@ import pytest
 
 from ghedesigner.enums import TimestepType
 from ghedesigner.ghe.boreholes.core import Borehole
+from ghedesigner.ghe.boreholes.radial_short_time_solver import RadialShortTimeSolver
 from ghedesigner.ghe.design.birectangle_constrained import DesignBiRectangleConstrained
 from ghedesigner.ghe.design.near_square import DesignNearSquare, GeometricConstraintsNearSquare
 from ghedesigner.ghe.domains import (
@@ -172,6 +173,74 @@ class TestFindNearSquareDesign(GHEBaseTest):
         search.max_boreholes = 3
         with pytest.raises(ValueError, match=r"at most maximum_borehole_count 3 boreholes\. The smallest has 4\."):
             search.search()
+
+    def _deferred_search(self, borehole, max_height, search_type=Bisection1D):
+        if search_type is RowWiseModifiedBisectionSearch:
+            layout = {"geometric_constraints": None}
+        else:
+            layout = {"coordinates_domain": [[(0.0, 0.0)]], "field_descriptors": ["1X1"]}
+        return search_type(
+            **layout,
+            v_flow=1.0,
+            borehole=borehole,
+            fluid=Fluid("water"),
+            pipe=self.get_pipe(),
+            grout=Grout(1.0, 3901000.0),
+            soil=Soil(3.493, 2.5797e06, 10.0),
+            max_boreholes=1,
+            min_height=60,
+            max_height=max_height,
+            continue_if_design_unmet=True,
+            start_month=1,
+            end_month=12,
+            min_eft=5,
+            max_eft=35,
+            hourly_extraction_ground_loads=[100.0] * 8760,
+            method=TimestepType.HYBRID,
+            search=False,
+        )
+
+    def test_deferred_searches_keep_independent_trial_lengths(self):
+        source = Borehole(borehole_height=135.0, burial_depth=2.0, borehole_radius=0.0751)
+        short = self._deferred_search(source, 100)
+        long = self._deferred_search(source, 200)
+        rowwise = self._deferred_search(source, 200, RowWiseModifiedBisectionSearch)
+
+        self.assertEqual(short.ghe.bhe.borehole.H, 100)
+        self.assertEqual(long.ghe.bhe.borehole.H, 135)
+        self.assertEqual(source.H, 135)
+        rowwise.initialize_ghe([(0.0, 0.0)], 60)
+        self.assertEqual(rowwise.ghe.bhe.borehole.H, 60)
+        self.assertEqual(source.H, 135)
+
+    def test_bisection_trial_reuses_sts_at_the_same_height(self):
+        coordinates = [(0.0, 0.0)]
+        search = self._deferred_search(Borehole(borehole_height=135.0, burial_depth=2.0, borehole_radius=0.0751), 100)
+        with patch.object(
+            RadialShortTimeSolver, "solve", autospec=True, side_effect=RadialShortTimeSolver.solve
+        ) as solve:
+            # A deferred search exposes its first field on demand, within the design limits.
+            initial = search.ghe
+            self.assertEqual(search.max_height, initial.bhe.borehole.H)
+            assert search.ghe is initial
+            solve.assert_called_once()
+            solve.reset_mock()
+
+            search.calculate_excess(coordinates, 100.0)
+            solve.assert_called_once()
+            field = search.ghe
+            assert field is not initial
+            field.compute_g_functions(60.0, 100.0)
+            initial_temperatures = field.simulate(search.method)
+            solve.assert_called_once()
+
+            field.bhe.borehole.H = 60.0
+            assert field.simulate(search.method) != initial_temperatures
+            assert initial.bhe.borehole.H == 100.0
+            assert solve.call_count == 2
+            field.bhe.borehole.H = 100.0
+            assert field.simulate(search.method) == initial_temperatures
+            assert solve.call_count == 3
 
 
 def test_near_square_limits_both_axes_to_the_property():

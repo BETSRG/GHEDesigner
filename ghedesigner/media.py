@@ -100,7 +100,11 @@ class Soil(ThermalProperty):
 
         # Soil specific parameters
         self.ugt = ugt
-        self.alpha = k / rho_cp
+
+    @property
+    def alpha(self) -> float:
+        """Thermal diffusivity in m²/s."""
+        return self.k / self.rho_cp
 
     def as_dict(self) -> dict:
         output = super().as_dict()

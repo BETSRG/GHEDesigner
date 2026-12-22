@@ -1,3 +1,4 @@
+from copy import copy
 from math import inf, sqrt
 
 import numpy as np
@@ -50,7 +51,7 @@ class RowWiseModifiedBisectionSearch:
         self.pipe = pipe
         self.grout = grout
         self.soil = soil
-        self.borehole = borehole
+        self.borehole = copy(borehole)
         self.geometricConstraints = geometric_constraints
         self.searchTracker: list[list] = []
         self.field_type = field_type

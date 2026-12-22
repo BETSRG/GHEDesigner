@@ -1,19 +1,171 @@
+from inspect import isabstract
 from math import pi
 from typing import cast
+from unittest.mock import patch
 
+import numpy as np
 import pytest
 from bhr.coaxial_borehole import Coaxial as BHRCoaxial
 from bhr.double_u_borehole import DoubleUTube as BHRDoubleUTube
 from bhr.single_u_borehole import SingleUBorehole as BHRSingleUBorehole
 
-from ghedesigner.enums import DoubleUTubeConnType
+from ghedesigner.enums import BHType, DoubleUTubeConnType
+from ghedesigner.ghe.boreholes.base import BoreholeHeatExchanger
 from ghedesigner.ghe.boreholes.coaxial_borehole import CoaxialPipe
 from ghedesigner.ghe.boreholes.core import Borehole
-from ghedesigner.ghe.boreholes.multi_u_borehole import MultipleUTube
+from ghedesigner.ghe.boreholes.double_u_borehole import DoubleUTube
+from ghedesigner.ghe.boreholes.equivalent_single_u_tube import EquivalentSingleUTube
+from ghedesigner.ghe.boreholes.factory import get_bhe_object
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.pipe import Pipe
 from ghedesigner.media import Fluid, Grout, Soil
 from ghedesigner.tests.test_base_case import GHEBaseTest
+
+
+@pytest.fixture(
+    params=[
+        Pipe.init_single_u_tube(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6),
+        Pipe.init_double_u_tube_parallel(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6),
+        Pipe.init_double_u_tube_series(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6),
+        Pipe.init_coaxial((0.4, 0.4), 1542000, 0.0442, 0.05, 0.0974, 0.11, 1e-6),
+    ],
+    ids=lambda pipe: pipe.type.name,
+)
+def make_bhe(request):
+    pipe = request.param
+    fluid = Fluid("Water")
+
+    def make(height):
+        borehole = Borehole(burial_depth=2.0, borehole_radius=0.07, borehole_height=height)
+        grout = Grout(1.0, 3901000)
+        soil = Soil(2.0, 2343493, 18.3)
+        return get_bhe_object(pipe.type, 0.0005 * fluid.rho, fluid, borehole, pipe, grout, soil)
+
+    return make
+
+
+def test_borehole_types_share_the_sts_entry_point():
+    assert isabstract(BoreholeHeatExchanger)
+    for exchanger in (SingleUTube, DoubleUTube, CoaxialPipe):
+        assert not isabstract(exchanger)
+        assert exchanger.compute_sts_response is BoreholeHeatExchanger.compute_sts_response
+
+
+def test_equivalent_single_u_tube_is_fitted_only_for_reporting(make_bhe):
+    with patch.object(EquivalentSingleUTube, "from_volumes", side_effect=AssertionError("Unexpected reporting model")):
+        source = make_bhe(135)
+        source.compute_sts_response(final_time=3600)
+        if isinstance(source, SingleUTube):
+            assert source.to_single() is source
+            return
+
+    original = source.to_single()
+    source.borehole.H = 60
+    current = source.to_single()
+    fresh = make_bhe(60).to_single()
+    assert isinstance(current, SingleUTube)
+    assert original.borehole.H == 135
+    assert current.borehole.H == 60
+    assert current.pipe is not source.pipe
+    assert current.grout is not source.grout
+    assert current.pipe.k == fresh.pipe.k
+    assert current.grout.k == fresh.grout.k
+    assert current.calc_effective_borehole_resistance() == pytest.approx(
+        source.calc_effective_borehole_resistance(), abs=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    ("pipe_init", "connection", "flow_share"),
+    [
+        (Pipe.init_double_u_tube_series, DoubleUTubeConnType.SERIES, 1.0),
+        (Pipe.init_double_u_tube_parallel, DoubleUTubeConnType.PARALLEL, 0.5),
+    ],
+)
+def test_double_u_infers_connection_from_pipe(pipe_init, connection, flow_share):
+    pipe = pipe_init(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+    args = (0.5, Fluid("Water"), Borehole(2, 0.055), pipe, Grout(1, 3901000), Soil(2, 2343493, 18.3))
+    reference = get_bhe_object(pipe.type, *args)
+    for bhe in (DoubleUTube(*args), DoubleUTube(*args, config=None), DoubleUTube(*args, config=connection)):
+        assert bhe.flow_config is connection
+        assert bhe.as_dict()["flow_config"] == connection.name
+        assert bhe.m_flow_pipe == bhe.m_flow_borehole * flow_share
+        assert bhe.calc_mass_flow_pipe(0.8) == 0.8 * flow_share
+        assert bhe.calc_pressure_loss(0.5, 18.3) == reference.calc_pressure_loss(0.5, 18.3)
+
+
+@pytest.mark.parametrize(
+    ("pipe_init", "conflicting_config", "conflicting_type"),
+    [
+        (Pipe.init_double_u_tube_series, DoubleUTubeConnType.PARALLEL, BHType.DOUBLEUTUBEPARALLEL),
+        (Pipe.init_double_u_tube_parallel, DoubleUTubeConnType.SERIES, BHType.DOUBLEUTUBESERIES),
+    ],
+)
+def test_double_u_rejects_conflicting_connections(pipe_init, conflicting_config, conflicting_type):
+    pipe = pipe_init(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+    args = (0.5, Fluid("Water"), Borehole(2, 0.055), pipe, Grout(1, 3901000), Soil(2, 2343493, 18.3))
+    with pytest.raises(ValueError, match=pipe.type.name):
+        DoubleUTube(*args, config=conflicting_config)
+    with pytest.raises(ValueError, match=pipe.type.name):
+        get_bhe_object(conflicting_type, *args)
+
+
+def test_double_u_rejects_single_u_pipe():
+    pipe = Pipe.init_single_u_tube(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+    with pytest.raises(ValueError, match=pipe.type.name):
+        DoubleUTube(0.5, Fluid("Water"), Borehole(2, 0.055), pipe, Grout(1, 3901000), Soil(2, 2343493, 18.3))
+
+
+@pytest.mark.parametrize("pipe_init", [Pipe.init_double_u_tube_parallel, Pipe.init_double_u_tube_series])
+def test_single_u_rejects_double_u_pipe(pipe_init):
+    pipe = pipe_init(0.4, 1542000, 0.03404, 0.04216, 0.01856, 1e-6)
+    with pytest.raises(ValueError, match=pipe.type.name):
+        SingleUTube(0.5, Fluid("Water"), Borehole(2, 0.055), pipe, Grout(1, 3901000), Soil(2, 2343493, 18.3))
+
+
+def test_resistance_and_sts_follow_trial_length(make_bhe):
+    trial = make_bhe(135)
+    original = trial.calc_effective_borehole_resistance()
+    for height in (60, 100, 135):
+        trial.borehole.H = height
+        fresh = make_bhe(height)
+        expected = fresh.calc_effective_borehole_resistance()
+        if height != 135:
+            assert expected != pytest.approx(original)
+        assert trial.calc_effective_borehole_resistance() == pytest.approx(expected)
+
+        trial_sts = trial.compute_sts_response()
+        fresh_sts = fresh.compute_sts_response()
+        if isinstance(trial, DoubleUTube):
+            assert trial.to_single().calc_effective_borehole_resistance() == pytest.approx(expected, abs=1e-6)
+        np.testing.assert_array_equal(trial_sts.lntts, fresh_sts.lntts)
+        np.testing.assert_array_equal(trial_sts.g, fresh_sts.g)
+        np.testing.assert_array_equal(trial_sts.g_bhw, fresh_sts.g_bhw)
+
+
+def test_sts_response_samples_are_read_only(make_bhe):
+    response = make_bhe(100).compute_sts_response(final_time=3600)
+    for samples in (response.lntts, response.g, response.g_bhw, response.g_sts.x, response.g_sts.y):
+        with pytest.raises(ValueError, match="read-only"):
+            samples[0] = 9999.0
+    np.testing.assert_array_equal(response.g_sts(response.lntts), response.g)
+
+
+def test_sts_response_survives_next_solve(make_bhe):
+    trial = make_bhe(135)
+    first = trial.compute_sts_response(final_time=3600)
+    reference = make_bhe(135).compute_sts_response(final_time=3600)
+    trial.borehole.H = 60
+    second = trial.compute_sts_response()
+
+    assert first is not second
+    assert first.t_s == reference.t_s
+    assert first.t_s != second.t_s
+    np.testing.assert_array_equal(first.lntts, reference.lntts)
+    np.testing.assert_array_equal(first.g, reference.g)
+    np.testing.assert_array_equal(first.g_bhw, reference.g_bhw)
+    midpoints = (reference.lntts[1:] + reference.lntts[:-1]) / 2
+    np.testing.assert_array_equal(first.g_sts(midpoints), reference.g_sts(midpoints))
 
 
 class TestBHResistance(GHEBaseTest):
@@ -105,14 +257,7 @@ class TestBHResistance(GHEBaseTest):
         rho_cp_p = 1542000.0  # pipe volumetric heat capacity (J/K.m3)
         epsilon = 1.0e-6  # pipe roughness (m)
 
-        pipe = Pipe.init_double_u_tube_series(
-            conductivity=k_p,
-            inner_diameter=d_in,
-            outer_diameter=d_out,
-            shank_spacing=s,
-            roughness=epsilon,
-            rho_cp=rho_cp_p,
-        )
+        pipe_parameters = (k_p, rho_cp_p, d_in, d_out, s, epsilon)
 
         # soil
         k_s = 2.0  # Ground thermal conductivity (W/m.K)
@@ -133,11 +278,10 @@ class TestBHResistance(GHEBaseTest):
         m_flow_borehole = v_flow_borehole / 1000.0 * fluid.rho  # mass flow rate (kg/s)
 
         # Series
-        double_u_tube_series = MultipleUTube(
-            m_flow_borehole, fluid, borehole, pipe, grout, soil, DoubleUTubeConnType.SERIES
-        )
+        series_pipe = Pipe.init_double_u_tube_series(*pipe_parameters)
+        double_u_tube_series = DoubleUTube(m_flow_borehole, fluid, borehole, series_pipe, grout, soil)
         r_b_series = double_u_tube_series.calc_effective_borehole_resistance()
-        re = MultipleUTube.compute_reynolds(double_u_tube_series.m_flow_pipe, r_in, fluid)
+        re = DoubleUTube.compute_reynolds(double_u_tube_series.m_flow_pipe, r_in, fluid)
 
         # TODO: evaluate whether these tests are still needed
         # test values pinned to current performance because GLHEPro doesn't offer a series connection
@@ -149,11 +293,10 @@ class TestBHResistance(GHEBaseTest):
         )
 
         # Parallel
-        double_u_tube_parallel = MultipleUTube(
-            m_flow_borehole, fluid, borehole, pipe, grout, soil, DoubleUTubeConnType.PARALLEL
-        )
+        parallel_pipe = Pipe.init_double_u_tube_parallel(*pipe_parameters)
+        double_u_tube_parallel = DoubleUTube(m_flow_borehole, fluid, borehole, parallel_pipe, grout, soil)
         r_b_parallel = double_u_tube_parallel.calc_effective_borehole_resistance()
-        re = MultipleUTube.compute_reynolds(double_u_tube_parallel.m_flow_pipe, r_in, fluid)
+        re = DoubleUTube.compute_reynolds(double_u_tube_parallel.m_flow_pipe, r_in, fluid)
 
         # test values from GLHEPro v5.1
         assert self.rel_error_within_tol(re, 5820.0, 0.01)
@@ -334,10 +477,10 @@ class TestBHResistance(GHEBaseTest):
             assert self.rel_error_within_tol(resist_bh, rb_glhepro_single[idx], 0.01)
 
             # Define a borehole
-            double_u_tube_parallel = MultipleUTube(m_flow_borehole, fluid, borehole, pipe_d, grout, soil)
+            double_u_tube_parallel = DoubleUTube(m_flow_borehole, fluid, borehole, pipe_d, grout, soil)
 
             # check Reynolds numbers
-            re = MultipleUTube.compute_reynolds(double_u_tube_parallel.m_flow_pipe, r_in, fluid)
+            re = DoubleUTube.compute_reynolds(double_u_tube_parallel.m_flow_pipe, r_in, fluid)
             borehole_values["Double U-tube"]["Re"].append(re)
             assert self.rel_error_within_tol(re, re_glhepro_double[idx], 0.01)
 

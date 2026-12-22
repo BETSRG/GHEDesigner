@@ -1,3 +1,4 @@
+from copy import deepcopy
 from math import log
 
 import numpy as np
@@ -145,8 +146,8 @@ class GFunction:
         self.g_lts: dict = g_lts  # g-functions (LTS) keyed by height
         # ln(t/ts) values that apply to all the heights
         self.log_time: list = log_time
-        # (x, y) coordinates of boreholes
-        self.bore_locations: list = bore_locations
+        # Keep the coordinates used to compute these curves even if the caller edits the layout.
+        self.bore_locations: list = deepcopy(bore_locations)
         # self.time: dict = {}  # the time values in years
 
         # an interpolation table for B/H ratios, D, r_b (used in the method
@@ -185,13 +186,14 @@ class GFunction:
                 kind = "quadratic"
             elif num_curves == 2:  # noqa: PLR2004
                 kind = "linear"
-            elif (h_eq - height_values[0]) / height_values[0] < tolerance or min(height_values) - h_eq < tolerance:
+            elif abs(h_eq - height_values[0]) < tolerance:
                 g_function = self.g_lts[height_values[0]]
                 rb = self.r_b_values[height_values[0]]
                 return g_function, rb, self.d, h_eq
             else:
                 raise ValueError(
-                    "The interpolation requires two g-function curves if the requested B/H is not already computed."
+                    f"Interpolation at {h_eq:g} m requires two g-function curves. "
+                    f"Only the curve at {height_values[0]:g} m is available."
                 )
 
         # Automatically adjust interpolation if necessary

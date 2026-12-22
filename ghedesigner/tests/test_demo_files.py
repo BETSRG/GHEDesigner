@@ -8,11 +8,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 from pandas.testing import assert_frame_equal
 
 from ghedesigner.constants import HOURS_IN_YEAR
 from ghedesigner.district_system import GHEHPSystem
+from ghedesigner.ghe.boreholes.double_u_borehole import DoubleUTube
+from ghedesigner.ghe.boreholes.radial_short_time_solver import RadialShortTimeSolver
 from ghedesigner.ghe.boreholes.single_u_borehole import SingleUTube
 from ghedesigner.ghe.manager import GroundHeatExchanger
 from ghedesigner.heat_pump_fixed_cop import HeatPumpFixedCOP
@@ -1839,6 +1841,45 @@ def test_standalone_sizing_uses_each_building_mode_cop(
     np.testing.assert_allclose(ground_loads, expected * repeats)
 
 
+def test_standalone_sizing_stays_within_borehole_length_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = loads((Path(__file__).parents[2] / "demos" / "find_design_near_square_single_u_tube.json").read_text())
+    data["simulation_control"]["sizing_years"] = 1
+    data["fluid"].update(fluid_type="propylene_glycol", concentration_percent=40)
+    data["soil"]["undisturbed_ground_temperature_c"] = 5.0
+    field = _first_ghe(data)
+    field["pipe"]["thermal_conductivity_w_per_m_k"] = 1.0
+    field["grout"]["thermal_conductivity_w_per_m_k"] = 1.15
+    field["borehole"]["diameter_m"] = 0.11
+    field["borefield_layout_constraints"]["length_m"] = 10
+    field["loads"]["heat_transfer_rate_values_w"] = [10_000.0] * HOURS_IN_YEAR
+    # The manager's default 100 m lies outside the design range, so no trial may use it.
+    field["design"].update(
+        minimum_active_borehole_length_m=150,
+        maximum_active_borehole_length_m=180,
+        minimum_entering_fluid_temperature_c=-5,
+    )
+    source = tmp_path / "deep_field.json"
+    source.write_text(dumps(data))
+
+    trial_lengths = []
+    solve = RadialShortTimeSolver.solve
+
+    def record_length(solver, bhe, *args, **kwargs):
+        trial_lengths.append(bhe.borehole.H)
+        return solve(solver, bhe, *args, **kwargs)
+
+    monkeypatch.setattr(RadialShortTimeSolver, "solve", record_length)
+    result = CliRunner().invoke(run_manager_from_cli, [str(source), str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert min(trial_lengths) == 150
+    assert max(trial_lengths) == 180
+    system = loads((tmp_path / "SimulationSummary.json").read_text())["ghe_system"]
+    assert system["number_of_boreholes"] == 4
+    assert system["active_borehole_length"]["value"] == pytest.approx(155.01, abs=0.01)
+    assert system["effective_borehole_resistance"]["value"] == pytest.approx(0.161603, abs=1e-6)
+
+
 @pytest.mark.parametrize("height", [88.3328195568267, 88.32], ids=["touching", "overlapping"])
 def test_pre_designed_ghe_exports_joined_time_grid(tmp_path: Path, height: float) -> None:
     demo = loads((Path(__file__).parents[2] / "demos" / "pre_designed_manual.json").read_text())
@@ -1884,14 +1925,124 @@ def test_fixed_field_g_function_matches_simulation_pipe_model(tmp_path: Path, pi
     manager.initialize_pre_designed_ghe()
     ghe = manager.current_ghe
     assert ghe is not None
-    fluid_g, wall_g = ghe.grab_g_function(ghe.b_spacing / ghe.bhe.borehole.H)
+    fluid_g, wall_g = ghe.grab_g_function()
     np.testing.assert_allclose(exported, np.column_stack((fluid_g.x, fluid_g.y, wall_g.y)), equal_nan=False)
     result = CliRunner().invoke(run_manager_from_cli, ["--convert", "IDF", str(tmp_path / "SimulationSummary.json")])
     assert result.exit_code == 0, result.output
     props = loads((tmp_path / "SimulationSummary.json").read_text())["idf_system"]
+    equivalent = ghe.bhe.to_single()
     assert props["number_of_boreholes"] == ghe.nbh
-    assert props["pipe_geometry"]["pipe_outer_diameter"]["value"] == pytest.approx(2 * ghe.bhe_eq.pipe.r_out)
-    assert props["grout_thermal_conductivity"]["value"] == pytest.approx(ghe.bhe_eq.grout.k)
+    assert props["pipe_geometry"]["pipe_outer_diameter"]["value"] == pytest.approx(2 * equivalent.pipe.r_out)
+    assert props["grout_thermal_conductivity"]["value"] == pytest.approx(equivalent.grout.k)
+
+
+def _run_cold_glycol_field(tmp_path: Path, arrangement: str) -> tuple[Result, Path]:
+    data = loads((Path(__file__).parents[2] / "demos" / "pre_designed_manual.json").read_text())
+    data["fluid"].update(fluid_type="propylene_glycol", concentration_percent=40)
+    data["soil"]["undisturbed_ground_temperature_c"] = 5.0
+    field = data["ground_heat_exchangers"]["ghe1"]
+    field["pipe"].update(arrangement=arrangement, thermal_conductivity_w_per_m_k=1.0)
+    field["grout"]["thermal_conductivity_w_per_m_k"] = 4.0
+    field["borehole"]["diameter_m"] = 0.11
+    field["fixed_borefield"]["active_borehole_length_m"] = 60.0
+    source = tmp_path / "cold_glycol.json"
+    source.write_text(dumps(data))
+    output = tmp_path / "results"
+    return CliRunner().invoke(run_manager_from_cli, [str(source), str(output)]), output
+
+
+def test_fixed_field_rejects_sts_film_above_total_resistance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # No physical double-U input reaches this check, so make the film equal Rb*.
+    monkeypatch.setattr(DoubleUTube, "_film_resistance", DoubleUTube.calc_effective_borehole_resistance)
+    result, output = _run_cold_glycol_field(tmp_path, "double_u_tube_parallel")
+    assert result.exit_code == 1, result.output
+    assert "DOUBLEUTUBEPARALLEL at 60 m" in result.output
+    assert "0 < Rfilm < Rb*" in result.output
+    assert not (output / "Gfunction.csv").exists()
+
+
+@pytest.mark.parametrize(
+    ("arrangement", "film", "rb", "idf_grout_k"),
+    [
+        ("single_u_tube", 0.0815798, 0.1183843, 4.0),
+        ("double_u_tube_parallel", 0.0507684, 0.0874950, 1.435531),
+        ("double_u_tube_series", 0.0507684, 0.0874950, 1.435531),
+    ],
+)
+def test_cold_glycol_field_writes_finite_g_function(
+    tmp_path: Path, arrangement: str, film: float, rb: float, idf_grout_k: float
+) -> None:
+    # Glycol at 5 C, with the film and Rb* both at the ground temperature. The single-U leg Reynolds number is about
+    # 2,150, in BHResist's laminar-turbulent blend, and the double-U legs are laminar. At 20 C the single-U Rb*
+    # (0.0427 m.K/W) was below this film. The old two-leg double-U film was twice the four-leg film and exceeded Rb*.
+    result, output = _run_cold_glycol_field(tmp_path, arrangement)
+    assert result.exit_code == 0, result.output
+    exported = np.loadtxt(output / "Gfunction.csv", delimiter=",", skiprows=1)
+    assert np.all(np.isfinite(exported))
+
+    data = loads((tmp_path / "cold_glycol.json").read_text())
+    field = _first_ghe(data)
+    manager = GroundHeatExchanger.init_from_dictionary(field, data["fluid"], data["soil"])
+    manager.ghe_setup(field)
+    bhe = manager.initialize_pre_designed_ghe().bhe
+    assert bhe._film_resistance() == pytest.approx(film, abs=1e-7)
+    assert bhe.calc_effective_borehole_resistance() == pytest.approx(rb, abs=1e-7)
+    # At the 5 C ground temperature the double-U reporting model cannot reach this Rb*, because its leg film alone
+    # exceeds it, so the model keeps the 20 C reference used before. The grout conductivity pins that reference.
+    summary = loads((output / "SimulationSummary.json").read_text())
+    assert summary["idf_system"]["effective_borehole_resistance"]["value"] == pytest.approx(rb, abs=1e-6)
+    assert summary["idf_system"]["grout_thermal_conductivity"]["value"] == pytest.approx(idf_grout_k, rel=1e-5)
+
+
+@pytest.mark.parametrize(("connection", "flow_share"), [("series", 1.0), ("parallel", 0.5)])
+@pytest.mark.parametrize("grout_k", [1.0, 6.0], ids=["standard", "unattainable-grout-fit"])
+def test_double_u_field_dictionary_reports_physical_and_equivalent_models(
+    connection: str, flow_share: float, grout_k: float
+) -> None:
+    data = loads((Path(__file__).parents[2] / "demos" / "pre_designed_manual.json").read_text())
+    field = data["ground_heat_exchangers"]["ghe1"]
+    field["pipe"]["arrangement"] = f"double_u_tube_{connection}"
+    field["fixed_borefield"]["active_borehole_length_m"] = 100.0
+    field["grout"]["thermal_conductivity_w_per_m_k"] = grout_k
+    manager = GroundHeatExchanger.init_from_dictionary(field, data["fluid"], data["soil"])
+    manager.ghe_setup(field)
+    manager.initialize_pre_designed_ghe()
+    ghe = manager.current_ghe
+    assert ghe is not None
+
+    report = ghe.as_dict()
+    physical = report["borehole_heat_exchanger"]
+    assert physical["type"] == str(DoubleUTube)
+    assert physical["flow_config"] == connection.upper()
+    assert physical["pipe"] == ghe.bhe.pipe.as_dict()
+    assert physical["grout"] == ghe.bhe.grout.as_dict()
+    assert physical["soil"] == ghe.bhe.soil.as_dict()
+    borehole_flow = field["design_volumetric_flow_rate_per_borehole_l_per_s"] / 1000 * ghe.bhe.fluid.rho
+    pipe_flow = flow_share * borehole_flow
+    assert physical["mass_flow_borehole"] == {"value": pytest.approx(borehole_flow), "units": "kg/s"}
+    assert physical["mass_flow_pipe"] == {"value": pytest.approx(pipe_flow), "units": "kg/s"}
+    reynolds = 4 * pipe_flow / (np.pi * field["pipe"]["inner_diameter_m"] * ghe.bhe.fluid.mu)
+    assert physical["reynolds"] == {"value": pytest.approx(reynolds), "units": ""}
+    # The type is known even when no equivalent grout conductivity can reproduce the physical resistance.
+    assert report["equivalent_borehole_heat_exchanger"] == {"type": str(SingleUTube)}
+
+
+def test_sizing_writes_no_outputs_when_equivalent_fit_fails(tmp_path: Path) -> None:
+    data = loads((Path(__file__).parents[2] / "demos" / "find_design_rectangle_double_u_tube.json").read_text())
+    data["simulation_control"]["sizing_years"] = 1
+    field = data["ground_heat_exchangers"]["ghe1"]
+    # Sizing succeeds, but no equivalent grout conductivity reproduces Rb* at these lengths.
+    field["grout"]["thermal_conductivity_w_per_m_k"] = 6.0
+    field["design"]["maximum_active_borehole_length_m"] = 100
+    source = tmp_path / "unattainable_grout_fit.json"
+    source.write_text(dumps(data))
+    output = tmp_path / "results"
+
+    result = CliRunner().invoke(run_manager_from_cli, [str(source), str(output)])
+
+    assert result.exit_code == 1, result.output
+    assert "Cannot bracket the equivalent grout conductivity" in result.output
+    assert not output.exists() or not any(output.iterdir())
 
 
 @pytest.mark.parametrize("demo_file_path", get_test_input_files(), ids=lambda f: "Demo: " + f.stem)
