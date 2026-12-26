@@ -6,7 +6,7 @@ from ghedesigner.district_system import GHEHPSystem
 
 def main():
     input_file_path = Path(
-        "..\\demos\\DULUTH_simulate_1_pipe_3_ghe_6_bldg.json"
+        "../demos/DULUTH_simulate_1_pipe_3_ghe_6_bldg_EB.json"
     )
     output_file_path = Path(
         "results\\simulation_results.csv"

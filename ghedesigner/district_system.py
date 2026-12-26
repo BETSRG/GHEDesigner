@@ -1701,13 +1701,20 @@ class ElectricBoiler:
         branch_outlet = inlet + 1
         downstream = self.downstream_index
 
-        # Determine the runtime fraction from outdoor DBT
+        # Determine runtime fraction from outdoor DBT
         if load_method == "hybrid":
             rtf = self.weather_rtf[j]
         else:
             dbt = self.hourly_dbt[j % self.hourly_dbt.size]
             rtf = float(dbt < self.outdoor_set_point)
 
+        # Previous timestep inlet fluid temperature control
+        t_in_prev = self.t_in[max(j - 1, 0)]
+
+        if t_in_prev >= self.set_point:
+            rtf = 0.0
+
+        # Check loop mass flow rate
         if m_loop <= 0.0:
             rtf = 0.0
 
