@@ -1618,7 +1618,7 @@ class CoolingTower:
 
         if load_method == "hybrid":
             self.t_wb_air_in_array = self.generate_hybrid_wbt(weather_wbt, hybrid_time_array)
-            self.cold_fraction, self.dbt_allows_operation = self.generate_hybrid_dbt(weather_dbt, hybrid_time_array)
+            self.cold_fraction = self.generate_hybrid_dbt(weather_dbt, hybrid_time_array)
             self.dbt_rtf = 1.0 - self.cold_fraction
 
         elif load_method == "hourly":
@@ -1712,33 +1712,16 @@ class CoolingTower:
                 weights=overlap_hours,
             )
 
-        #     if j < 4:
-        #         print(f"\nFirst hybrid interval: {start:.4f}–{end:.4f} h")
-        #         for hour_idx, weather_idx, overlap in zip(
-        #                 hour_indices, weather_indices, overlap_hours
-        #         ):
-        #             print(
-        #                 f"Hour {hour_idx + 1:2d} | "
-        #                 f"Enthalpy = {hourly_enthalpy[weather_idx]:.6f} kJ/kg dry air | "
-        #                 f"Overlap = {overlap:.4f} h"
-        #             )
-        #         print(f"Equivalent enthalpy = {equivalent_enthalpy:.6f} kJ/kg dry air")
-        #
             hybrid_wbt[j] = self.enthalpy_to_wbt(
                 equivalent_enthalpy,
             )
-        #
-        # print(f"\n{self.name}: {len(hybrid_wbt)} hybrid WBT values")
-        # for end_time, wbt in zip(time_array[1:21], hybrid_wbt[:20]):
-        #     print(f"Timestep ending at {end_time:10.3f} h | WBT = {wbt:7.2f} °C")
 
         return hybrid_wbt
 
     def generate_hybrid_dbt(self, hourly_dbt, time_array):
-        """Return the cold fraction and DBT operating permission for each interval."""
+        """Return the cold fraction for each interval."""
         hourly_dbt = np.asarray(hourly_dbt, dtype=float)
         cold_fraction = np.empty(len(time_array) - 1, dtype=float)
-        dbt_allows_operation = np.empty(len(time_array) - 1, dtype=bool)
 
         for j, (start, end) in enumerate(zip(time_array[:-1], time_array[1:])):
             hour_indices = np.arange(int(np.floor(start)), int(np.ceil(end)))
@@ -1750,30 +1733,14 @@ class CoolingTower:
             )
 
             dbt = hourly_dbt[weather_indices]
-            cold = dbt <= 5.0
+            cold = dbt < self.DBT_off_setpoint
+
             total_hours = overlap_hours.sum()
             cold_hours = overlap_hours[cold].sum()
 
             cold_fraction[j] = cold_hours / total_hours
-            dbt_allows_operation[j] = cold_fraction[j] <= 0.05
 
-            # if j < 4:
-            #     print(f"\nHybrid interval {j + 1}: {start:.4f}–{end:.4f} h")
-            #     for hour_idx, temperature, overlap, is_cold in zip(
-            #             hour_indices, dbt, overlap_hours, cold
-            #     ):
-            #         print(
-            #             f"Hour {hour_idx + 1:2d} | "
-            #             f"DBT = {temperature:7.2f} °C | "
-            #             f"Overlap = {overlap:.4f} h | "
-            #             f"Cold = {is_cold}"
-            #         )
-            #     print(f"Total interval hours = {total_hours:.4f} h")
-            #     print(f"Total cold hours = {cold_hours:.4f} h")
-            #     print(f"Cold fraction = {cold_fraction[j]:.2%}")
-            #     print(f"DBT allows operation = {dbt_allows_operation[j]}")
-
-        return cold_fraction, dbt_allows_operation
+        return cold_fraction
 
     def wbt_to_enthalpy(self, wbt: float) -> float:
         atmospheric_pressure = 101.325  # kPa
@@ -3409,7 +3376,10 @@ class GHEHPSystem:
                 if self.load_method == "hourly":
                     output_columns[f"{this_comp.name}:Air Inlet DBT [C]"] = this_comp.t_db_air_in_array
                 else:
-                    output_columns[f"{this_comp.name}:DBT Allows Operation"] = this_comp.dbt_allows_operation
+                    output_columns[f"{this_comp.name}:Cold Fraction"] = this_comp.cold_fraction
+                    output_columns[f"{this_comp.name}:DBT RTF"] = this_comp.dbt_rtf
+
+                output_columns[f"{this_comp.name}:RTF"] = this_comp.rtf_array
                 output_columns[f"{this_comp.name}:Air Inlet WBT [C]"] = this_comp.t_wb_air_in_array
                 output_columns[f"{this_comp.name}:Air Outlet WBT [C]"] = this_comp.t_wb_air_out_array
                 output_columns[f"{this_comp.name}: Cooling Tower Effectiveness"] = this_comp.CT_effectiveness_array
