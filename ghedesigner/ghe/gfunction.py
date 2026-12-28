@@ -12,9 +12,9 @@ from ghedesigner.enums import BHType
 USE_MODELICA_G_FUNCTION = True
 
 MODELICA_G_FILES = {
-    300: r"C:\Users\nbast\Desktop\GHE1_Modelica_g_function.csv",
-    150: r"C:\Users\nbast\Desktop\GHE2_Modelica_g_function.csv",
-    50:  r"C:\Users\nbast\Desktop\GHE3_Modelica_g_function.csv",
+    300: r"C:\Users\nbast\Desktop\Validation\Modelica_g-functions\GHE1_Modelica_g_function.csv",
+    150: r"C:\Users\nbast\Desktop\Validation\Modelica_g-functions\GHE2_Modelica_g_function.csv",
+    50:  r"C:\Users\nbast\Desktop\Validation\Modelica_g-functions\GHE3_Modelica_g_function.csv",
 }
 
 pyg_bh_type_map = {

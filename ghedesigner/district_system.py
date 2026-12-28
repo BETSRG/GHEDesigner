@@ -1053,12 +1053,12 @@ class GHX(BaseSimComp):
         )
 
         self.bh_effective_resist = ghe_object.bhe.calc_effective_borehole_resistance()
-       # # Printing borehole thermal resistance
-       #  rb_local = ghe_object.bhe.bhr_borehole._bh.calc_local_bh_resistance(
-       #      ghe_object.bhe.m_flow_borehole,
-       #      ghe_object.bhe.init_temp,
-       #  )
-       #  print(f"Local borehole thermal resistance R_b = {rb_local:.6f} m·K/W")
+        # # Printing borehole thermal resistance
+        # rb_local = ghe_object.bhe.bhr_borehole._bh.calc_local_bh_resistance(
+        #     ghe_object.bhe.m_flow_borehole,
+        #     ghe_object.bhe.init_temp,
+        # )
+        # print(f"Local borehole thermal resistance R_b = {rb_local:.6f} m·K/W")
         self.dq = np.zeros(self.num_timesteps, dtype=float)
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
         self.gfunction_evals = self.g(self.dim_less_time)
@@ -1197,25 +1197,25 @@ class GHX(BaseSimComp):
                 raise ValueError(f"Unknown configuration: {configuration}")
         else:
             # Calculate actual mass flow per borehole
-            ghe_object = self.ghe_manager.current_ghe
-            m_flow_borehole = abs(mass_flow_ghe) / self.nbh
-
-            # Recalculate effective borehole thermal resistance
-            self.bh_effective_resist = (
-                ghe_object.bhe.bhr_borehole.calc_bh_resist(
-                    m_flow_borehole,
-                    ghe_object.bhe.init_temp
-                )
-            )
-            # if self.nbh == 300:
-            #     print(self.bh_effective_resist)
-
-            # Update C_n using the current effective resistance
-            self.c_n[idx_timestep - 1] = (
-                    self.step_gfunction_evals[idx_timestep - 1]
-                    * self.two_pi_k_recip
-                    + self.bh_effective_resist
-            )
+            # ghe_object = self.ghe_manager.current_ghe
+            # m_flow_borehole = abs(mass_flow_ghe) / self.nbh
+            #
+            # # Recalculate effective borehole thermal resistance
+            # self.bh_effective_resist = (
+            #     ghe_object.bhe.bhr_borehole.calc_bh_resist(
+            #         m_flow_borehole,
+            #         ghe_object.bhe.init_temp
+            #     )
+            # )
+            # # if self.nbh == 300:
+            # #     print(self.bh_effective_resist)
+            #
+            # # Update C_n using the current effective resistance
+            # self.c_n[idx_timestep - 1] = (
+            #         self.step_gfunction_evals[idx_timestep - 1]
+            #         * self.two_pi_k_recip
+            #         + self.bh_effective_resist
+            # )
 
             # if idx_timestep <= 10:
             #     print(
@@ -1485,11 +1485,11 @@ class Building(BaseSimComp):
         rtf_clg = clg_val / cap_clg if cap_clg != 0 else 0.0
 
         # overwrite with constant mass flow rate
-        mass_flow_bldg = self.nominal_flow
-        self.m_flow[idx_timestep] = mass_flow_bldg
-
-        # mass_flow_bldg = (rtf_htg + rtf_clg) * m_single_hp
+        # mass_flow_bldg = self.nominal_flow
         # self.m_flow[idx_timestep] = mass_flow_bldg
+
+        mass_flow_bldg = (rtf_htg + rtf_clg) * m_single_hp
+        self.m_flow[idx_timestep] = mass_flow_bldg
         return mass_flow_bldg
 
     def calc_r1_r2(self, t_in, idx_timestep):

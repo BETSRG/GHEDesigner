@@ -41,9 +41,10 @@
   "central_loop": {
     "pipe_configuration": "ONEPIPE",
     "flow_factor": 1.5,
-    "pump_efficiency": 0.5,
+    "pump_efficiency": 0.49,
     "loop_length": 600,
-    "design_pressure_loss_per_meter": 100
+    "design_pressure_loss_per_meter": 100,
+    "nominal_flow": 57.86
   },
   "fluid": {
     "fluid_name": "PROPYLENEGLYCOL",
@@ -150,14 +151,14 @@
       "heating_load": {
         "column_name": "B1Z1_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
-        "heat_pump_cop": 4.4,
+        "heat_pump_cop": 0.0,
 
         "heat_pump_name": "hp1"
       },
       "cooling_load": {
         "column_name": "B1Z1_HPClgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
-        "heat_pump_cop": 4.5,
+        "heat_pump_cop": 0.0,
         "heat_pump_name": "hp1"
       }
     },
@@ -166,7 +167,7 @@
       "heating_load": {
         "column_name": "B1Z2_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
-        "heat_pump_cop": 3.7,
+        "heat_pump_cop": 0.0,
         "heat_pump_name": "hp4"
       }
     },
@@ -175,13 +176,13 @@
       "heating_load": {
         "column_name": "B2Z1_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
-        "heat_pump_cop": 4.4,
+        "heat_pump_cop": 0.0,
         "heat_pump_name": "hp2"
       },
       "cooling_load": {
         "column_name": "B2Z1_HPClgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
-        "heat_pump_cop": 4.5,
+        "heat_pump_cop": 0.0,
         "heat_pump_name": "hp2"
       }
     },
@@ -190,7 +191,7 @@
       "heating_load": {
         "column_name": "B2Z2_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
-        "heat_pump_cop": 3.7,
+        "heat_pump_cop": 0.0,
         "heat_pump_name": "hp4"
       }
     },
@@ -199,13 +200,13 @@
       "heating_load": {
         "column_name": "B3Z1_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
-        "heat_pump_cop": 4.4,
+        "heat_pump_cop": 0.0,
         "heat_pump_name": "hp3"
       },
       "cooling_load": {
         "column_name": "B3Z1_HPClgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
-        "heat_pump_cop": 4.9,
+        "heat_pump_cop": 0.0,
         "heat_pump_name": "hp3"
       }
     },
@@ -214,7 +215,7 @@
       "heating_load": {
         "column_name": "B3Z2_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
-        "heat_pump_cop": 3.7,
+        "heat_pump_cop": 0.0,
         "heat_pump_name": "hp4"
       }
     }
@@ -336,7 +337,7 @@
     "CL_efficiency": 0.49
   },
   "simulation_control": {
-    "simulation_years": 1,
+    "simulation_years": 20,
     "horizontal_simulation_considered": false,
     "constant_cop": false,
     "load_method": "HOURLY"
