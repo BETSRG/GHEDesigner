@@ -1877,61 +1877,6 @@ class CoolingTower:
         row3 = np.zeros(self.matrix_size, dtype=float)
         row4 = np.zeros(self.matrix_size, dtype=float)
 
-        # # Determine cooling-tower operation using the previous hour
-        # if i == 1:
-        #     self.operating = False
-        # else:
-        #     previous_index = i - 2
-        #
-        #     # Fluid temperature from the previous solved timestep
-        #     previous_fluid_temperature = self.t_fluid_in[previous_index]
-        #
-        #     # Current-hour DBT is already available from weather data
-        #     current_dbt = self.t_db_air_in
-        #
-        #     if self.operating:
-        #         # Keep the CT operating while BOTH temperatures remain
-        #         # above their OFF thresholds.
-        #         self.operating = (
-        #                 previous_fluid_temperature
-        #                 >= self.fluid_temperature_off_setpoint
-        #                 and current_dbt
-        #                 >= self.DBT_off_setpoint
-        #         )
-        #
-        #     else:
-        #         # Turn the CT on only when BOTH temperatures reach
-        #         # their ON thresholds.
-        #         self.operating = (
-        #                 previous_fluid_temperature
-        #                 >= self.fluid_temperature_on_setpoint
-        #                 and current_dbt
-        #                 >= self.DBT_on_setpoint
-        #         )
-
-        # Determine cooling-tower operation for the current timestep
-        # if i == 1:
-        #     self.operating = False
-        # else:
-        #     previous_fluid_temperature = self.t_fluid_in[j - 1]
-        #
-        #     if self.operating:
-        #         fluid_setpoint = self.fluid_temperature_off_setpoint
-        #         dbt_setpoint = self.DBT_off_setpoint
-        #     else:
-        #         fluid_setpoint = self.fluid_temperature_on_setpoint
-        #         dbt_setpoint = self.DBT_on_setpoint
-        #
-        #     if load_method == "hybrid":
-        #         dbt_allows_operation = self.dbt_allows_operation[j]
-        #     else:
-        #         dbt_allows_operation = self.t_db_air_in >= dbt_setpoint
-        #
-        #     self.operating = (
-        #             previous_fluid_temperature >= fluid_setpoint
-        #             and dbt_allows_operation
-        #     )
-
         if i == 1:
             self.rtf = 0.0
         else:
