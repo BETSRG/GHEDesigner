@@ -13,9 +13,10 @@
   "central_loop": {
     "pipe_configuration": "ONEPIPE",
     "flow_factor": 1.0,
-    "pump_efficiency": 0.5,
+    "pump_efficiency": 0.49,
     "loop_length": 600,
-    "design_pressure_loss_per_meter": 100
+    "design_pressure_loss_per_meter": 100,
+    "nominal_flow": 23.03
   },
   "fluid": {
     "fluid_name": "PROPYLENEGLYCOL",
@@ -49,6 +50,7 @@
    },
   "building": {
     "building1_htg_clg": {
+      "nominal_flow": 23.03,
       "heating_load": {
         "column_name": "B1Z1_HPHtgLd_W",
         "file_path": "../ghedesigner/tests/test_data/BALTIMORE_3GHE_6HP_Example_Loads.csv",
@@ -71,6 +73,7 @@
   "ground_heat_exchanger": {
     "ghe1": {
       "flow_rate": 0.077,
+      "nominal_flow": 23.03,
       "flow_type": "BOREHOLE",
       "grout": {
         "conductivity": 1,
@@ -113,13 +116,13 @@
     "ISHX_delta_P": 1.0
   },
   "efficiency": {
-    "HP_cp_efficiency": 0.2,
-    "ISHX_cp_efficiency": 0.2,
-    "ghe_cp_efficiency": 0.2,
-    "CL_efficiency": 0.2
+    "HP_cp_efficiency": 0.49,
+    "ISHX_cp_efficiency": 0.49,
+    "ghe_cp_efficiency": 0.49,
+    "CL_efficiency": 0.49
   },
   "simulation_control": {
-    "simulation_years": 1,
+    "simulation_years": 20,
     "horizontal_simulation_considered": false,
     "constant_cop": false,
     "load_method": "HOURLY"

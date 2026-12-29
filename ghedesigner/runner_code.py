@@ -13,7 +13,7 @@ def main():
     # )
 
     input_file_path = Path(
-        "..\\demos\\BALTIMORE_simulate_1_pipe_3_ghe_6_bldg_CONSTANT_COP.json"
+        "..\\demos\\SINGLE_GHE_variable_loads_input.json"
     )
     output_file_path = Path(
         "results\\simulation_results.csv"

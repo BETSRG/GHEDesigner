@@ -994,71 +994,73 @@ class GHX(BaseSimComp):
         self.ts = ghe_object.bhe_eq.t_s
 
         # Force the Modelica-generated g-function
-        if self.nbh not in MODELICA_G_FILES:
-            raise ValueError(
-                f"No Modelica g-function CSV is assigned for "
-                f"{self.nbh} boreholes."
-            )
-
-        csv_file = MODELICA_G_FILES[self.nbh]
-
-        modelica_data = np.loadtxt(
-            csv_file,
-            delimiter=",",
-            skiprows=1,
-        )
-
-        # CSV column 0 = time in seconds
-        # CSV column 1 = dimensionless g-function
-        modelica_time = modelica_data[:, 0]
-        modelica_g = modelica_data[:, 1]
-
-        # Remove time zero because log(0) is undefined
-        valid = (
-                np.isfinite(modelica_time)
-                & np.isfinite(modelica_g)
-                & (modelica_time > 0.0)
-        )
-
-        modelica_time = modelica_time[valid]
-        modelica_g = modelica_g[valid]
-
-        def forced_modelica_g(lntts):
-            # Convert ln(t/ts) back into physical time in seconds
-            time_seconds = np.exp(lntts) * self.ts
-
-            # Interpolate the Modelica curve in logarithmic time
-            return np.interp(
-                np.log(time_seconds),
-                np.log(modelica_time),
-                modelica_g,
-            )
-
-        # Replace GHEDesigner's combined g-function
-        self.g = forced_modelica_g
-        g_at_one_hour = float(
-            self.g(
-                np.array([
-                    np.log(3600.0 * 8760 / self.ts)
-                ])
-            )[0]
-        )
-
-        print(
-            f"{self.name}: using Modelica file '{csv_file}'"
-        )
-        print(
-            f"{self.name}: Modelica g(8760 hrs) = "
-            f"{g_at_one_hour:.6f}"
-        )
+        # if self.nbh not in MODELICA_G_FILES:
+        #     raise ValueError(
+        #         f"No Modelica g-function CSV is assigned for "
+        #         f"{self.nbh} boreholes."
+        #     )
+        #
+        # csv_file = MODELICA_G_FILES[self.nbh]
+        #
+        # modelica_data = np.loadtxt(
+        #     csv_file,
+        #     delimiter=",",
+        #     skiprows=1,
+        # )
+        #
+        # # CSV column 0 = time in seconds
+        # # CSV column 1 = dimensionless g-function
+        # modelica_time = modelica_data[:, 0]
+        # modelica_g = modelica_data[:, 1]
+        #
+        # # Remove time zero because log(0) is undefined
+        # valid = (
+        #         np.isfinite(modelica_time)
+        #         & np.isfinite(modelica_g)
+        #         & (modelica_time > 0.0)
+        # )
+        #
+        # modelica_time = modelica_time[valid]
+        # modelica_g = modelica_g[valid]
+        #
+        # def forced_modelica_g(lntts):
+        #     # Convert ln(t/ts) back into physical time in seconds
+        #     time_seconds = np.exp(lntts) * self.ts
+        #
+        #     # Interpolate the Modelica curve in logarithmic time
+        #     return np.interp(
+        #         np.log(time_seconds),
+        #         np.log(modelica_time),
+        #         modelica_g,
+        #     )
+        #
+        # # Replace GHEDesigner's combined g-function
+        # self.g = forced_modelica_g
+        # g_at_one_hour = float(
+        #     self.g(
+        #         np.array([
+        #             np.log(3600.0 * 8760 / self.ts)
+        #         ])
+        #     )[0]
+        # )
+        #
+        # print(
+        #     f"{self.name}: using Modelica file '{csv_file}'"
+        # )
+        # print(
+        #     f"{self.name}: Modelica g(8760 hrs) = "
+        #     f"{g_at_one_hour:.6f}"
+        # )
 
         self.bh_effective_resist = ghe_object.bhe.calc_effective_borehole_resistance()
+
         # # Printing borehole thermal resistance
         # rb_local = ghe_object.bhe.bhr_borehole._bh.calc_local_bh_resistance(
         #     ghe_object.bhe.m_flow_borehole,
         #     ghe_object.bhe.init_temp,
         # )
         # print(f"Local borehole thermal resistance R_b = {rb_local:.6f} m·K/W")
+
         self.dq = np.zeros(self.num_timesteps, dtype=float)
         self.dim_less_time = np.log((self.time_array[-1] - self.time_array[0:-1]) / (self.ts / SEC_IN_HR))
         self.gfunction_evals = self.g(self.dim_less_time)
@@ -1199,31 +1201,22 @@ class GHX(BaseSimComp):
             # Calculate actual mass flow per borehole
             # ghe_object = self.ghe_manager.current_ghe
             # m_flow_borehole = abs(mass_flow_ghe) / self.nbh
-            #
-            # # Recalculate effective borehole thermal resistance
+
+            # Recalculate effective borehole thermal resistance
             # self.bh_effective_resist = (
             #     ghe_object.bhe.bhr_borehole.calc_bh_resist(
             #         m_flow_borehole,
             #         ghe_object.bhe.init_temp
             #     )
             # )
-            # # if self.nbh == 300:
-            # #     print(self.bh_effective_resist)
-            #
-            # # Update C_n using the current effective resistance
+
+            # Update C_n using the current effective resistance
             # self.c_n[idx_timestep - 1] = (
             #         self.step_gfunction_evals[idx_timestep - 1]
             #         * self.two_pi_k_recip
             #         + self.bh_effective_resist
             # )
 
-            # if idx_timestep <= 10:
-            #     print(
-            #         f"{self.name}, timestep={idx_timestep}, "
-            #         f"m_borehole={m_flow_borehole:.6f} kg/s, "
-            #         f"Rb={self.bh_effective_resist:.6f} m.K/W, "
-            #         f"Cn={self.c_n[idx_timestep - 1]:.6f}"
-            #     )
             _ = self.calc_history_term(idx_timestep)
 
             if configuration == CentralLoopType.ONEPIPE:
@@ -1522,15 +1515,9 @@ class Building(BaseSimComp):
         r1 = cooling_slope * cooling_load - heating_slope * heating_load
         r2 = cooling_intercept * cooling_load - heating_intercept * heating_load
 
-        # if not hasattr(self, "external_r2_values"):
-        #     r2_csv_path = Path("r2_values.csv")
-        #     r2_data = pd.read_csv(r2_csv_path)
-        #     self.external_r2_values = r2_data["r2"].to_numpy(dtype=float)
-        #
-        # r1 = 0
-        # # Repeat the same 8760-hour profile every simulation year
-        # annual_index = idx_timestep % 8760
-        # r2 = float(self.external_r2_values[annual_index])
+        # if using ground loads directly, active this
+        # r1 = 0.0
+        # r2 = (4.0 / 3.0) * cooling_load - 0.75 * heating_load
 
         return r1, r2
 
@@ -1638,29 +1625,6 @@ class Building(BaseSimComp):
             self.t_in[idx_timestep - 1] = x_vector[self.row_index]
             if detailed:
                 self.t_out[idx_timestep - 1] = x_vector[self.downstream_index]
-
-        # # Print HP2 ratios after the current EFT has been solved
-        # if self.name == "building1_htg_clg":
-        #     current_eft = self.t_in[idx_timestep - 1]
-        #
-        #     ratio_htg_exact = (
-        #         self.hp_htg.heating_ratio(current_eft)
-        #         if self.heating_exists
-        #         else 0.0
-        #     )
-        #
-        #     ratio_clg_exact = (
-        #         self.hp_clg.cooling_ratio(current_eft)
-        #         if self.cooling_exists
-        #         else 0.0
-        #     )
-        #
-        #     print(
-        #         f"Hour={idx_timestep}, "
-        #         f"HP2_EFT={current_eft:.6f} C, "
-        #         f"ratioHtg={ratio_htg_exact:.9f}, "
-        #         f"ratioClg={ratio_clg_exact:.9f}"
-        #     )
 
     def calc_energy(self):
         """Calculate energy consumption of the heat pump system."""
